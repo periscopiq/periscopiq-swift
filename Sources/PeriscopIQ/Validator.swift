@@ -74,6 +74,21 @@ enum BatchValidator {
     /// Reserved `app.*` namespace prefix.
     static let appNamespacePrefix = "app."
 
+    /// Value-event unit token grammar (privacy spec §2.3, sdk-spec §1.3):
+    /// `^[a-z][a-z0-9_]{0,15}$` — at most 16 characters.
+    static let unitRegex = try! NSRegularExpression(
+        pattern: #"^[a-z][a-z0-9_]{0,15}$"#, options: []
+    )
+
+    /// Ingest number policy (sdk-spec §1.3): integers below 2^24 (identifier-like
+    /// 10+ digit runs and 32-bit IPv4-as-integer shapes are rejected), non-integer
+    /// floats with |v| ≤ 1e12.
+    static func satisfiesNumberPolicy(_ value: Double) -> Bool {
+        guard value.isFinite else { return false }
+        if value == value.rounded() { return abs(value) < 16_777_216 }
+        return abs(value) <= 1e12
+    }
+
     /// Fields whose key looks like a session identifier — never accepted, in any mode.
     static let sessionIDFieldKeys: Set<String> = ["sessionid", "session_id", "sid", "session_identifier"]
 
@@ -337,22 +352,22 @@ enum BatchValidator {
         // params
         validateParams(obj["params"], path: path, errors: &errors)
 
-        // value (required for value events)
+        // value (required for value events; same number policy)
         if eventType == "value" {
             switch obj["value"] {
-            case .number(let d) where d.isFinite:
+            case .number(let d) where d.isFinite && satisfiesNumberPolicy(d):
                 break
-            case .integer:
+            case .integer(let n) where n > -16_777_216 && n < 16_777_216:
                 break
             default:
                 errors.append(BatchIssue(code: "E_VALUE_REQUIRED", path: "\(path).value"))
             }
         }
 
-        // unit — optional, string <= 32 chars
+        // unit — optional, token grammar ^[a-z][a-z0-9_]{0,15}$
         if let unit = obj["unit"] {
             switch unit {
-            case .string(let s) where s.utf16.count <= 32:
+            case .string(let s) where matches(unitRegex, s):
                 break
             default:
                 errors.append(BatchIssue(code: "E_UNIT", path: "\(path).unit"))
@@ -485,9 +500,13 @@ enum BatchValidator {
             case .string:
                 errors.append(BatchIssue(code: "E_PARAM_VALUE", path: "\(path).params"))
             case .number(let d) where d.isFinite:
+                if !satisfiesNumberPolicy(d) {
+                    errors.append(BatchIssue(code: "E_PARAM_VALUE", path: "\(path).params"))
+                }
+            case .integer(let n) where n > -16_777_216 && n < 16_777_216:
                 break
             case .integer:
-                break
+                errors.append(BatchIssue(code: "E_PARAM_VALUE", path: "\(path).params"))
             case .bool:
                 break
             default:
@@ -594,8 +613,8 @@ enum BatchValidator {
 extension BatchValidator {
     /// Validates a single, already-constructed custom event before it is buffered.
     /// Reserved `app.*` names are rejected here too — no custom event may use them (#177).
-    /// Applies mode-independent rules. The pipeline checks timestamp precision once
-    /// it has the ordered configuration and consent state.
+    /// Applies mode-independent rules. The pipeline checks timestamp precision
+    /// once it has the ordered configuration.
     static func eventValidationCode(
         type: EventType,
         name: String,
@@ -609,10 +628,10 @@ extension BatchValidator {
         guard (0...maxSafeInteger).contains(ts) else { return "E_TS_PRECISION" }
 
         if type == .value {
-            guard let value = value, value.isFinite else { return "E_VALUE_REQUIRED" }
+            guard let value = value, value.isFinite, satisfiesNumberPolicy(value) else { return "E_VALUE_REQUIRED" }
         }
         if type != .value && (value != nil || unit != nil) { return "E_UNKNOWN_FIELD" }
-        if let unit, unit.utf16.count > 32 { return "E_UNIT" }
+        if let unit, !matches(unitRegex, unit) { return "E_UNIT" }
 
         if let params = params {
             if params.count > 10 { return "E_TOO_MANY_PARAMS" }
@@ -626,7 +645,7 @@ extension BatchValidator {
                 case .string(let s):
                     if s.utf16.count > 100 { return "E_PARAM_VALUE" }
                 case .number(let d):
-                    if !d.isFinite { return "E_PARAM_VALUE" }
+                    if !satisfiesNumberPolicy(d) { return "E_PARAM_VALUE" }
                 case .boolean:
                     break
                 }

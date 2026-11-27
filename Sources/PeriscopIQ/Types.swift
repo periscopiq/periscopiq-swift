@@ -9,8 +9,8 @@ import Foundation
 public enum PrivacyMode: Sendable, Equatable {
     /// Default. No identifiers are stored, derived or transmitted.
     case zeroId
-    /// Server-approved Cohort mode. With consent, the SDK stores a random,
-    /// app-scoped install value and derives the `cohortHash` from it.
+    /// Server-approved Cohort mode. The SDK resolves the platform identifier
+    /// source (see ``CohortIdentifier``) and derives the `cohortHash` from it.
     case cohort
 
     /// Wire-schema value.
@@ -53,10 +53,10 @@ public struct AutomaticEvents: Sendable, Equatable {
     /// `app.foreground` at each foreground transition. Default `true`.
     public var foreground: Bool = true
     /// `app.firstLaunchOfVersion` — the first launch of the current app version.
-    /// Default `false`. Requires Cohort mode with consent or a host version store.
+    /// Default `false`. Requires Cohort mode or a host version store.
     public var firstLaunchOfVersion: Bool = false
     /// `app.update` — each launch whose version differs from the last-seen version.
-    /// Default `false`. Requires Cohort mode with consent or a host version store.
+    /// Default `false`. Requires Cohort mode or a host version store.
     public var update: Bool = false
 
     /// Creates with the documented defaults.
@@ -151,10 +151,13 @@ public struct Options: Sendable {
     /// The automatic lifecycle events (spec §4). Defaults: `launch` and
     /// `foreground` on, `firstLaunchOfVersion` and `update` off.
     public var automaticEvents: AutomaticEvents = AutomaticEvents()
-    /// Requires an explicit Cohort consent grant each launch. Defaults to `true`.
-    /// The app developer decides whether to disable this gate with legal guidance.
-    /// Gated events stay local until a grant enables delivery for subsequent events.
-    public var cohortConsentGated: Bool = true
+    /// Optional client-side salt mixed into the cohort hash (Cohort mode):
+    /// `cohortHash = SHA256(identifier + clientSalt)`. `≤ 64` characters; empty by
+    /// default. The salt never leaves the device — only the hash is sent.
+    public var clientSalt: String = ""
+    /// The kill switch for collection (see ``PreConsentCollection``). Default is
+    /// `.anonymous` — normal sending in both modes.
+    public var preConsentCollection: PreConsentCollection = .anonymous
     /// Host-owned store for the last seen app version. Only consulted in Cohort
     /// mode; the SDK never writes through it. See ``VersionStore``.
     public var versionStore: (any VersionStore)? = nil
@@ -162,30 +165,23 @@ public struct Options: Sendable {
     /// (e.g. from the app's own preferences). Applied before any event or send.
     /// The SDK never reads or writes a durable preference itself.
     public var optOutPreference: Bool = false
-    /// Set to `true` when the host persisted a pending Cohort deletion from a
-    /// previous failed deletion attempt. The SDK never creates, reads or reuses
-    /// the old install value; a subsequent grant re-attempts the deletion first
-    /// and stays blocked until it succeeds.
-    public var pendingCohortDeletion: Bool = false
-
     /// Creates options with the documented defaults.
     public init() {}
 }
 
-/// The fixed, payload-free deletion status of a Cohort operation
-/// (revoke-consent, reset, or a grant blocked by a pending deletion).
+/// The collection kill switch (sdk-spec §8).
 ///
-/// The SDK never carries identifiers or payloads — this is the only signal
-/// the host needs to persist the pending-deletion state itself.
-public enum CohortDeletionStatus: Sendable, Equatable {
-    /// Nothing was deleted — the operation did not require it (for example a
-    /// grant with no pending deletion).
-    case notRequired
-    /// The deletion succeeded.
-    case deleted
-    /// The deletion failed. The host should persist the pending-deletion state
-    /// (``Options/pendingCohortDeletion``) and retry.
-    case failed
+/// `.anonymous` (the default): normal sending in both modes.
+/// `.none`: the SDK sends nothing — the strict "send nothing" mode for strict
+/// jurisdictions. The switch is host-owned: the app persists it and passes it
+/// back at the next configuration; the SDK enables sending again only via
+/// ``PeriscopIQ/enableCollection()``. `.none` is not a consent mechanism —
+/// it is a kill switch.
+public enum PreConsentCollection: Sendable, Equatable {
+    /// Normal sending (the default).
+    case anonymous
+    /// Send nothing until the app explicitly enables collection.
+    case none
 }
 
 extension Options {
@@ -284,6 +280,7 @@ struct Config: Sendable {
               options.environment != nil,
               (1...100).contains(options.batchSize),
               (1...600).contains(options.flushIntervalSeconds),
+              options.clientSalt.count <= 64,
               !ingestKey.isEmpty,
               ingestKey.utf8.allSatisfy({ (0x21...0x7E).contains($0) })
         else { return nil }

@@ -16,8 +16,12 @@ import WatchKit
 /// ``configure(appID:ingestKey:options:)`` are dropped with a diagnostic.
 ///
 /// Zero-ID keeps events in volatile memory and persists nothing — the host
-/// owns the durable opt-out preference and any durable Cohort state. The SDK
-/// uses the five coarse context fields defined by the ingest protocol.
+/// owns the durable opt-out preference and any durable Cohort state. In
+/// Cohort mode the SDK resolves the platform identifier source (IDFV on
+/// iOS/tvOS/visionOS/watchOS, a generated UUID in an app-scoped UserDefaults
+/// suite on macOS, a static string on Linux) and derives a cohort hash from
+/// it. The raw identifier never leaves the device. The SDK uses the five
+/// coarse context fields defined by the ingest protocol.
 public enum PeriscopIQ {
 
     // MARK: - Configuration
@@ -114,32 +118,25 @@ public enum PeriscopIQ {
 
     // MARK: - Cohort mode (#117)
 
-    /// Grants or withdraws permission to use an app-scoped Cohort identifier.
+    /// Sets a cross-device identifier for the cohort hash (Cohort mode only).
     ///
-    /// Resolves after the operation — including any Cohort deletion — has
-    /// finished. A grant re-creates the install value lazily on first delivery;
-    /// a pending deletion is only resolved by a grant that completes the
-    /// deletion first, otherwise the grant is blocked and the fixed status
-    /// returned is `.failed`. A withdrawal stops Cohort delivery, clears
-    /// buffered events, and deletes the SDK-managed install value. The host
-    /// reapplies the user's consent choice at launch.
-    ///
-    /// On `.failed`, the host should persist the pending-deletion state
-    /// (``Options/pendingCohortDeletion``) so re-grant stays blocked across
-    /// restarts. The SDK never retains extra state itself.
-    public static func setCohortConsent(granted: Bool) async -> CohortDeletionStatus {
-        await Engine.shared.cohortConsent(granted: granted)
+    /// The raw identifier is never transmitted — only the hash of it (with the
+    /// app-supplied `clientSalt`) is sent. Pass `nil` to revert to the platform
+    /// default (IDFV on Apple platforms, a generated UUID in an app-scoped
+    /// UserDefaults suite on macOS, a static string on Linux). In Zero-ID mode
+    /// the call is ignored and the identifier source is never read or created.
+    /// The identifier is resolved once per process (lazily, at first delivery)
+    /// and cached.
+    public static func setUserIdentifier(_ identifier: String?) {
+        Engine.shared.setUserIdentifier(identifier)
     }
 
-    /// Discards queued Cohort events and replaces the locally stored install value.
+    /// Enables normal collection after a `preConsentCollection: .none` configuration.
     ///
-    /// Resolves after the replacement — including the deletion — has finished.
-    /// A capture-only run (test harness, preview, debug, or the debug
-    /// environment) never touches the real store. On `.failed` the host should
-    /// persist the pending-deletion state so the old value is never reused.
-    /// The replacement produces a new, unlinkable Cohort hash.
-    public static func resetCohortIdentifier() async -> CohortDeletionStatus {
-        await Engine.shared.resetCohortIdentifier()
+    /// The durable switch is host-owned — the app persists it and passes it back
+    /// at the next configuration. Resolves after the in-process transition.
+    public static func enableCollection() async {
+        await Engine.shared.enableCollection()
     }
 
 }

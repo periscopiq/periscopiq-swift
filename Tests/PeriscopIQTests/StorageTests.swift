@@ -5,26 +5,24 @@ import Testing
 @Suite(.timeLimit(.minutes(1)))
 struct StorageTests {
 
-    private func makeLifecycle(mode: PrivacyMode = .zeroId) -> (test: TestEngine, recorder: RecordingSeam) {
+    private func makeLifecycle(mode: PrivacyMode = .zeroId) -> (test: TestEngine, recorder: RecordingSeam, stub: StubCohortIdentifierSource) {
         let recorder = RecordingSeam()
-        let seams = PersistenceSeams(defaults: recorder, secured: recorder, files: recorder)
+        let stub = StubCohortIdentifierSource(raw: "test-identifier")
+        let seams = PersistenceSeams(defaults: recorder, legacySeedCleanup: recorder, files: recorder)
         var options = Options()
         options.privacyMode = mode
         options.debugLogging = false
-        let test = TestEngine(options: options, seams: seams, automaticEvents: AutomaticEvents(
+        let test = TestEngine(options: options, seams: seams, identifierSource: stub, automaticEvents: AutomaticEvents(
             firstLaunchOfVersion: true, update: true
         ))
-        return (test, recorder)
+        return (test, recorder, stub)
     }
 
     @Test func zeroIdWritesNothingThroughAnyPersistenceSeam() async throws {
-        let (test, recorder) = makeLifecycle()
+        let (test, recorder, stub) = makeLifecycle()
 
         // Full lifecycle: tracking → explicit flush → session end → opt-out →
         // opt-in → final flush.
-        _ = await test.engine.cohortConsent(granted: true)
-        _ = await test.engine.cohortConsent(granted: false)
-        _ = await test.engine.resetCohortIdentifier()
         test.engine.foreground()
         test.track("view_a")
         test.track("feature_b")
@@ -39,6 +37,9 @@ struct StorageTests {
 
         // The SDK itself invoked no storage seam — not once.
         #expect(recorder.allCalls.isEmpty)
+        // And in Zero-ID the identifier source is never built or resolved —
+        // no IDFV, no UserDefaults, no Keychain.
+        #expect(stub.calls == 0)
         // Sanity: the lifecycle actually delivered traffic (views + session).
         let requests = await test.transport.requests
         #expect(requests.isEmpty == false)
@@ -62,16 +63,18 @@ struct StorageTests {
         }
     }
 
-    @Test func gatedCohortLifecycleUsesNoPersistenceSeam() async {
-        let (test, recorder) = makeLifecycle(mode: .cohort)
+    @Test func cohortLifecycleUsesOnlyTheOneTimeLegacyCleanup() async {
+        let (test, recorder, stub) = makeLifecycle(mode: .cohort)
         test.engine.foreground()
-        test.track("before_consent")
+        test.track("before_configure")
         test.engine.info("theme", .token("dark"), ts: nil)
-        _ = await test.engine.resetCohortIdentifier()
         test.engine.background()
         await test.engine.flush(background: true)
-        #expect(recorder.allCalls.isEmpty)
-        #expect(await test.transport.requests.isEmpty)
+        // Cohort mode's only seam call is the one-time legacy seed deletion at
+        // configure time — no defaults, no files, nothing else.
+        #expect(recorder.allCalls == ["legacySeedCleanup.deleteLegacySeed"])
+        // The identifier source was resolved once and lazily, at first delivery.
+        #expect(stub.calls == 1)
     }
 
     private func asArray(of value: JSONValue) -> [JSONValue]? {
@@ -85,11 +88,11 @@ struct StorageTests {
     }
     #if !os(Linux)
     @Test(arguments: [PrivacyMode.zeroId, .cohort])
-    func zeroIdAndGatedCohortWriteNothingToSharedDefaultsOrFilesystem(mode: PrivacyMode) async throws {
+    func zeroIdAndCohortWriteNothingToSharedDefaultsOrFilesystem(mode: PrivacyMode) async throws {
         let defaultsBefore = snapshotDefaults()
         let before = snapshotTopLevelEntries()
 
-        let (test, recorder) = makeLifecycle(mode: mode)
+        let (test, recorder, stub) = makeLifecycle(mode: mode)
         test.engine.foreground()
         test.track("view_a")
         test.track("feature_b")
@@ -101,7 +104,11 @@ struct StorageTests {
         await test.engine.optIn()
         await test.engine.flush()
 
-        #expect(recorder.allCalls.isEmpty)
+        // Cohort mode additionally performs the one-time legacy seed deletion
+        // and resolves the identifier once at first delivery.
+        let expectedCalls = mode == .cohort ? ["legacySeedCleanup.deleteLegacySeed"] : []
+        #expect(recorder.allCalls == expectedCalls)
+        #expect(stub.calls == (mode == .cohort ? 1 : 0))
         // The shared UserDefaults domain must be unchanged throughout.
         #expect(snapshotDefaults() == defaultsBefore)
 

@@ -48,9 +48,9 @@ struct WireTests {
     @Test func encoderCanRepresentCohortFixtureWithoutDerivingAnIdentifier() throws {
         let events = [
             WireEvent(type: "view", ts: 1_764_145_273, name: "checkout",
-                      cohortHash: String(repeating: "0", count: 64), sessionSeq: 1),
+                      cohortHash: "d65df89f702eec58ca3c7bf2001c9ffc7cd80553ae01d42a799ba26756142d96", sessionSeq: 1),
             WireEvent(type: "value", ts: 1_764_145_273, name: "session", value: 7.5, unit: "usd",
-                      cohortHash: String(repeating: "f", count: 64), sessionSeq: 2)
+                      cohortHash: "c7e7c55ab3b94e2ba2a234c9439f9d21377aec16d1f404d07ad78174b643f755", sessionSeq: 2)
         ]
         let encoder = try BatchEncoder(
             appID: TestEngine.appID, environment: .testflight, privacyMode: .cohort,
@@ -86,9 +86,9 @@ struct WireTests {
     @Test func encoderCanRepresentTheCohortLifecycleFixture() throws {
         let events = [
             WireEvent(type: "event", ts: 1_764_145_200, name: "app.firstLaunchOfVersion",
-                      cohortHash: String(repeating: "0", count: 64)),
+                      cohortHash: "200a8831031f20d52268aa4149b845c2036b23475eb709ea6abd2c332924ea05"),
             WireEvent(type: "event", ts: 1_764_145_200, name: "app.update", params: ["fromVersion": .string("2.3")],
-                      cohortHash: String(repeating: "f", count: 64))
+                      cohortHash: "d51d5c53540c1bcfabc1d87cac6ab400e897823027fc7a9e1c4fa74755e78207")
         ]
         let context = ContextInfo(platform: "web", osMajor: 14, deviceClass: "desktop", appVersion: "2.4.0", locale: "en-US")
         let encoder = try BatchEncoder(
@@ -181,6 +181,27 @@ struct WireTests {
         await test.engine.flush()
         #expect(try events(in: await test.transport.requests).map { $0["name"] } == [.string("valid")])
         #expect(test.diagnostics.all.filter { $0 == "Configuration rejected." }.count == 3)
+    }
+
+    @Test func ingestNumberPolicyAndUnitTokenAreEnforcedAtTheAPIBoundary() async throws {
+        let test = TestEngine()
+        // Integers below 2^24 and non-integer floats with |v| ≤ 1e12.
+        test.engine.track(.event, "ok_small_int", ts: nil, params: ["n": .number(1_000_000)])
+        test.engine.track(.event, "ok_float", ts: nil, params: ["n": .number(0.25)])
+        test.engine.track(.event, "drop_int", ts: nil, params: ["n": .number(16_777_216)])
+        test.engine.track(.event, "drop_float", ts: nil, params: ["n": .number(1.5e12)])
+        test.engine.track(.value, "drop_value", ts: nil, params: nil, value: 16_777_216, unit: "s")
+        test.engine.track(.value, "ok_s", ts: nil, params: nil, value: 0.25, unit: "s")
+        test.engine.track(.value, "drop_unit", ts: nil, params: nil, value: 1.5, unit: "USD")
+        test.engine.track(.value, "ok_kb", ts: nil, params: nil, value: 12.5, unit: "mb")
+        await test.engine.flush()
+        let events = try events(in: await test.transport.requests)
+        #expect(events.map { $0["name"] } == [
+            .string("ok_small_int"), .string("ok_float"), .string("ok_s"), .string("ok_kb")
+        ])
+        #expect(test.diagnostics.all.filter { $0 == "Event dropped (E_PARAM_VALUE)." }.count == 2)
+        #expect(test.diagnostics.all.filter { $0 == "Event dropped (E_VALUE_REQUIRED)." }.count == 1)
+        #expect(test.diagnostics.all.filter { $0 == "Event dropped (E_UNIT)." }.count == 1)
     }
 
     @Test func configurationRejectsUnsafeEndpointsAndOutOfRangeIntervals() {

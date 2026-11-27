@@ -130,13 +130,21 @@ struct TestEngine {
     let transport: MockTransport
     let timers: ManualTimers
     let diagnostics: Diagnostics
+    private let identifierSource: (any CohortIdentifierSource)?
+
+    /// Number of times the injected cohort identifier source resolved.
+    /// Returns 0 when no source was injected.
+    var identifierSourceCalls: Int {
+        (identifierSource as? StubCohortIdentifierSource)?.calls ?? 0
+    }
 
     init(
         batchSize: Int = 25, options: Options = Options(), script: [MockTransport.Step] = [],
         configure: Bool = true, testHarness: Bool = false, sessionsEnabled: Bool = true,
         probe: (any EnvironmentProbe)? = nil, seams: PersistenceSeams? = nil,
         optOutStore: (any OptOutStore)? = nil,
-        optOutPreference: Bool = false, pendingCohortDeletion: Bool = false,
+        optOutPreference: Bool = false,
+        identifierSource: (any CohortIdentifierSource)? = nil,
         automaticEvents: AutomaticEvents? = nil,
         context: ContextInfo = Self.context,
         now: @escaping @Sendable () -> Date = { Date(timeIntervalSince1970: 1_764_145_273) }
@@ -157,7 +165,6 @@ struct TestEngine {
                                                                            firstLaunchOfVersion: false, update: false)
         if optOutStore != nil { resolvedOptions.optOutStore = optOutStore }
         if optOutPreference { resolvedOptions.optOutPreference = true }
-        if pendingCohortDeletion { resolvedOptions.pendingCohortDeletion = true }
 
         var dependencies = Engine.Dependencies()
         dependencies.transport = transport
@@ -167,7 +174,9 @@ struct TestEngine {
         dependencies.jitter = { $0 / 2 }
         dependencies.diagnostic = { diagnostics.append($0) }
         dependencies.environmentProbe = probe ?? TestProbe(isTestHarness: testHarness)
+        dependencies.cohortIdentifierSource = identifierSource
         dependencies.seams = seams
+        self.identifierSource = identifierSource
         engine = Engine(dependencies: dependencies)
 
         if configure {
@@ -181,7 +190,7 @@ struct TestEngine {
 }
 
 /// A seam recorder for the storage-monitor tests.
-final class RecordingSeam: DefaultsSeam, SecuredSeam, FileSeam, @unchecked Sendable {
+final class RecordingSeam: DefaultsSeam, FileSeam, LegacySeedCleanup, @unchecked Sendable {
     private let lock = NSLock()
     private(set) var calls: [String] = []
 
@@ -192,14 +201,40 @@ final class RecordingSeam: DefaultsSeam, SecuredSeam, FileSeam, @unchecked Senda
     func setValue(_ value: Bool, forKey key: String) { record("defaults.setValue") }
     func value(forKey key: String) -> Bool { record("defaults.value"); return false }
 
-    func storeData(_ data: Data, forKey key: String) throws { record("secured.storeData") }
-    func data(forKey key: String) -> Data? { record("secured.data"); return nil }
-    func deleteData(forKey key: String) throws { record("secured.deleteData") }
+    func deleteLegacySeed(appID: String) { record("legacySeedCleanup.deleteLegacySeed") }
 
     func writeData(_ data: Data, to destination: URL) throws { record("files.writeData") }
     func data(from source: URL) throws -> Data { record("files.data"); return Data() }
 
     var allCalls: [String] { lock.withLock { calls } }
+}
+
+extension TransportRequest {
+    var utf8String: String { String(decoding: body, as: UTF8.self) }
+}
+
+/// A recording, returning-a-fixed-identifier cohort identifier source.
+final class StubCohortIdentifierSource: CohortIdentifierSource, @unchecked Sendable {
+    let raw: String
+    private let lock = NSLock()
+    private var count = 0
+
+    init(raw: String) { self.raw = raw }
+
+    var calls: Int { lock.withLock { count } }
+
+    func identifier(appID: String, appVersion: String?) -> String {
+        lock.withLock { count += 1 }
+        return raw
+    }
+}
+
+/// A counting legacy-seed cleanup stub.
+final class RecordingLegacySeedCleanup: LegacySeedCleanup, @unchecked Sendable {
+    private let lock = NSLock()
+    private(set) var calls = 0
+
+    func deleteLegacySeed(appID: String) { lock.withLock { calls += 1 } }
 }
 
 /// Opt-out store recorder used by opt-out tests.

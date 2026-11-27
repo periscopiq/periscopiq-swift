@@ -50,46 +50,35 @@ struct ProbeTests {
     }
 
     /// The default probe with production configured: a preview never sends and
-    /// never creates or deletes the seed.
+    /// never touches the store.
     @Test func productionConfiguredPreviewNeverSendsOrTouchesStorage() async throws {
-        let seam = RecordingSeam()
+        let seam = RecordingLegacySeedCleanup()
         var options = Options()
         options.privacyMode = .cohort
-        options.cohortConsentGated = false
         options.environment = .production
         let test = TestEngine(options: options, configure: false,
                               probe: DefaultEnvironmentProbe(),
-                              seams: PersistenceSeams(secured: seam))
+                              seams: PersistenceSeams(legacySeedCleanup: seam))
         try await withMarker("XCODE_RUNNING_FOR_PREVIEWS", value: "1") {
             test.engine.configure(appID: TestEngine.appID, ingestKey: TestEngine.ingestKey, options: options)
             test.track("preview_event")
             await test.engine.flush()
             #expect(await test.transport.requests.isEmpty)
-            #expect(seam.allCalls.isEmpty)
-
-            // A real reset inside the preview never touches the real store.
-            let reset = await test.engine.resetCohortIdentifier()
-            #expect(reset == .notRequired)
-            #expect(seam.allCalls.isEmpty)
-
-            let revoke = await test.engine.cohortConsent(granted: false)
-            #expect(revoke == .notRequired)
-            #expect(seam.allCalls.isEmpty)
+            #expect(seam.calls == 0)
         }
     }
 
     /// A capture-only (preview) run that re-launches must still never send.
     @Test func previewRunsNeverEmitVersionEvents() async throws {
-        let seam = FakeSecuredSeam()
+        let seam = RecordingLegacySeedCleanup()
         let store = MemoryVersionStore("1.1.5")
         var options = Options()
         options.privacyMode = .cohort
-        options.cohortConsentGated = false
         options.environment = .production
         options.versionStore = store
         let test = TestEngine(options: options, configure: false,
                               probe: DefaultEnvironmentProbe(),
-                              seams: PersistenceSeams(secured: seam),
+                              seams: PersistenceSeams(legacySeedCleanup: seam),
                               automaticEvents: AutomaticEvents(launch: false, foreground: false,
                                                              firstLaunchOfVersion: true, update: true))
         try await withMarker("XCODE_RUNNING_FOR_PREVIEWS", value: "1") {
@@ -98,7 +87,7 @@ struct ProbeTests {
             await test.engine.flush()
             #expect(await test.transport.requests.isEmpty)
             #expect(store.lastSeenVersion() == "1.1.5")
-            #expect(seam.readCalls == 0)
+            #expect(seam.calls == 0)
         }
     }
 }

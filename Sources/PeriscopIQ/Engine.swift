@@ -22,6 +22,9 @@ final class Engine: Sendable {
         /// Probe for environment/preview/test-harness detection. Defaults to
         /// the platform-appropriate default probe.
         var environmentProbe: (any EnvironmentProbe)? = nil
+        /// Cohort identifier source (Cohort mode only). `nil` resolves the
+        /// platform source at first delivery. Zero-ID never touches it.
+        var cohortIdentifierSource: (any CohortIdentifierSource)? = nil
         /// Internal persistence seams. The Zero-ID path never invokes any of
         /// them; tests inject recorders to prove that.
         var seams: PersistenceSeams? = nil
@@ -82,23 +85,19 @@ final class Engine: Sendable {
         mailbox.submit(.info(event, explicitTimestamp: ts != nil))
     }
 
-    /// Grants or withdraws Cohort consent. Resolves after the operation —
-    /// including any Cohort deletion — has finished.
-    func cohortConsent(granted: Bool) async -> CohortDeletionStatus {
-        await withCheckedContinuation { continuation in
-            if granted {
-                mailbox.grantCohortConsent(continuation)
-            } else {
-                mailbox.revokeCohortConsent(continuation)
-            }
-        }
+    /// Sets a cross-device identifier for the cohort hash (Cohort mode only).
+    /// `nil` reverts to the platform default. Zero-ID ignores the call — the
+    /// identifier source is never read or created.
+    func setUserIdentifier(_ identifier: String?) {
+        mailbox.setUserIdentifier(identifier)
     }
 
-    /// Discards Cohort events and replaces the stored install value. Resolves after
-    /// the deletion — and, on success, the re-generation — has finished.
-    func resetCohortIdentifier() async -> CohortDeletionStatus {
+    /// Enables normal collection after a `.none` configuration (sdk-spec §8).
+    /// Resolves after the in-process transition has finished. The durable
+    /// switch is host-owned — this is not persisted by the SDK.
+    func enableCollection() async {
         await withCheckedContinuation { continuation in
-            mailbox.resetCohortIdentifier(continuation)
+            mailbox.enableCollection(continuation)
         }
     }
 
@@ -154,9 +153,8 @@ private enum Command: Sendable {
     case background
     case optOut(CheckedContinuation<Void, Never>)
     case optIn(Int, CheckedContinuation<Void, Never>)
-    case grantCohortConsent(Int, CheckedContinuation<CohortDeletionStatus, Never>)
-    case revokeCohortConsent(Int, CheckedContinuation<CohortDeletionStatus, Never>)
-    case resetCohortIdentifier(Int, CheckedContinuation<CohortDeletionStatus, Never>)
+    case setUserIdentifier(String?)
+    case enableCollection(CheckedContinuation<Void, Never>)
 
     var isTracking: Bool {
         switch self {
@@ -175,7 +173,6 @@ private final class Mailbox: @unchecked Sendable {
     private var trackingCount = 0
     private var revision = 0
     private var sendingAllowed = true
-    private var cohortRevision = 0
 
     init() {
         (signals, signal) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
@@ -204,24 +201,13 @@ private final class Mailbox: @unchecked Sendable {
         }
     }
 
-    func grantCohortConsent(_ continuation: CheckedContinuation<CohortDeletionStatus, Never>) {
-        lock.withLock { commands.append(.grantCohortConsent(cohortRevision, continuation)) }
+    func setUserIdentifier(_ identifier: String?) {
+        lock.withLock { commands.append(.setUserIdentifier(identifier)) }
         signal.yield()
     }
 
-    func revokeCohortConsent(_ continuation: CheckedContinuation<CohortDeletionStatus, Never>) {
-        lock.withLock {
-            cohortRevision += 1
-            commands.append(.revokeCohortConsent(cohortRevision, continuation))
-        }
-        signal.yield()
-    }
-
-    func resetCohortIdentifier(_ continuation: CheckedContinuation<CohortDeletionStatus, Never>) {
-        lock.withLock {
-            cohortRevision += 1
-            commands.append(.resetCohortIdentifier(cohortRevision, continuation))
-        }
+    func enableCollection(_ continuation: CheckedContinuation<Void, Never>) {
+        lock.withLock { commands.append(.enableCollection(continuation)) }
         signal.yield()
     }
 
@@ -245,10 +231,8 @@ private final class Mailbox: @unchecked Sendable {
         }
     }
 
-    func canSend(cohortRevision: Int?) -> Bool {
-        lock.withLock {
-            sendingAllowed && (cohortRevision == nil || cohortRevision == self.cohortRevision)
-        }
+    func canSend() -> Bool {
+        lock.withLock { sendingAllowed }
     }
     func finish() { signal.finish() }
 }
@@ -294,29 +278,40 @@ private actor Pipeline {
     private var session: SessionSummary?
     private var inactivityTask: Task<Void, Never>?
     private var context: ContextInfo?
-    private var consentGranted = false
-    private var cohortHash: String?
-    private var cohortRevision = 0
-    private var requiresCohortDeletion = false
-    private var preConfigureWithdrawal = false
+    private var cohortIdentifierSource: (any CohortIdentifierSource)? = nil
     private var sessionSeq: Int64 = 0
     private var infoEmittedNames: Set<String> = []
     private var isForeground = false
     private var hasBackgrounded = false
     private var checkedLaunchVersion = false
+    private var collectionEnabled = true
+    private var explicitUserIdentifier: String? = nil
+    private var cachedIdentifier: String? = nil
+    private var cachedCohortHash: String? = nil
 
     init(dependencies: Engine.Dependencies, mailbox: Mailbox) {
         self.dependencies = dependencies
         self.mailbox = mailbox
     }
 
-    private func securedStore() -> (any SecuredSeam)? {
-        if let seam = dependencies.seams?.secured { return seam }
+    private func legacyCleanup() -> (any LegacySeedCleanup)? {
+        if let seam = dependencies.seams?.legacySeedCleanup { return seam }
         #if canImport(Security)
-        return CohortStorage()
+        return CohortIdentifier.LegacyKeychainSeedCleanup()
         #else
         return nil
         #endif
+    }
+
+    private func identifierSource() -> any CohortIdentifierSource {
+        if let source = cohortIdentifierSource { return source }
+        if let source = dependencies.cohortIdentifierSource {
+            cohortIdentifierSource = source
+            return source
+        }
+        let source = CohortIdentifier.platformSource(appID: config?.appID ?? "")
+        cohortIdentifierSource = source
+        return source
     }
 
     private var configuredForCohort: Bool { config?.options.privacyMode == .cohort }
@@ -404,25 +399,12 @@ private actor Pipeline {
             mailbox.allowSending(at: revision)
             sendNext()
             continuation.resume()
-        case .grantCohortConsent(let revision, let continuation):
-            cohortRevision = revision
-            continuation.resume(returning: grantCohortConsent())
-        case .revokeCohortConsent(let revision, let continuation):
-            cohortRevision = revision
-            if config == nil {
-                preConfigureWithdrawal = true
-                continuation.resume(returning: .notRequired)
-                return
-            }
-            continuation.resume(returning: revokeCohortConsent())
-        case .resetCohortIdentifier(let revision, let continuation):
-            cohortRevision = revision
-            if config == nil {
-                preConfigureWithdrawal = true
-                continuation.resume(returning: .notRequired)
-                return
-            }
-            continuation.resume(returning: resetCohortIdentifier())
+        case .setUserIdentifier(let identifier):
+            applySetUserIdentifier(identifier)
+        case .enableCollection(let continuation):
+            collectionEnabled = true
+            sendNext()
+            continuation.resume()
         }
     }
 
@@ -440,25 +422,9 @@ private actor Pipeline {
             discard()
         }
         self.config = config
-        consentGranted = !config.options.cohortConsentGated
-        requiresCohortDeletion = config.options.pendingCohortDeletion
-        // A withdrawal (or reset) recorded before configuration is applied before
-        // any launch event, seed read or send.
-        if preConfigureWithdrawal {
-            preConfigureWithdrawal = false
-            if configuredForCohort {
-                consentGranted = false
-                cohortHash = nil
-                discard()
-                if !captureOnly, let store = securedStore() {
-                    _ = deleteCohortIdentity(from: store, appID: config.appID)
-                }
-            }
-        }
-        if requiresCohortDeletion {
-            // Re-grant stays blocked until the deletion succeeds.
-            consentGranted = false
-            cohortHash = nil
+        collectionEnabled = config.options.preConsentCollection != .none
+        if !collectionEnabled {
+            log("Collection disabled (preConsentCollection: .none).")
         }
         context = await dependencies.context()
         if !captureOnly {
@@ -481,6 +447,9 @@ private actor Pipeline {
                     await self?.flushReadyBatches()
                 }
             }
+            if configuredForCohort, let cleanup = legacyCleanup() {
+                cleanup.deleteLegacySeed(appID: config.appID)
+            }
         }
         if config.options.automaticEvents.launch {
             emitAppEvent("app.launch", params: ["launch": .string("cold")])
@@ -493,8 +462,8 @@ private actor Pipeline {
             log("Event dropped before configuration.")
             return false
         }
-        guard !optedOut, !stopped else { return false }
-        if explicitTimestamp, (!configuredForCohort || !consentGranted), event.ts % 60 != 0 {
+        guard !optedOut, !stopped, collectionEnabled else { return false }
+        if explicitTimestamp, !configuredForCohort, event.ts % 60 != 0 {
             log("Event dropped (E_TS_PRECISION).")
             return false
         }
@@ -522,85 +491,41 @@ private actor Pipeline {
 
     // MARK: - Cohort mode
 
+    private func applySetUserIdentifier(_ identifier: String?) {
+        guard configuredForCohort else {
+            if identifier != nil { log("setUserIdentifier ignored (Zero-ID mode).") }
+            explicitUserIdentifier = nil
+            return
+        }
+        if let identifier, identifier.isEmpty {
+            log("setUserIdentifier ignored (identifier must not be empty).")
+            return
+        }
+        explicitUserIdentifier = identifier
+        cachedIdentifier = nil
+        cachedCohortHash = nil
+    }
+
+    private func resolveNamedIdentifier() -> String? {
+        // The raw identifier — explicit override, or the platform source.
+        // Never leaves the device; only its hash is sent.
+        if let explicit = explicitUserIdentifier { return explicit }
+        if let cached = cachedIdentifier { return cached }
+        let appID = config?.appID ?? ""
+        let identifier = identifierSource().identifier(appID: appID, appVersion: context?.appVersion)
+        cachedIdentifier = identifier
+        return identifier
+    }
+
     private func resolveCohortHash() -> String? {
-        if let cohortHash { return cohortHash }
-        guard let appID = config?.appID, let store = securedStore() else {
-            log("Cohort storage unavailable.")
+        if let cached = cachedCohortHash { return cached }
+        guard let identifier = resolveNamedIdentifier() else {
+            log("Cohort identifier unavailable.")
             return nil
         }
-        if requiresCohortDeletion {
-            guard deleteCohortIdentity(from: store, appID: appID) == .deleted else { return nil }
-        }
-
-        let key = Cohort.seedKey(appID: appID)
-        let seed: String
-        do {
-            if let bytes = try store.data(forKey: key), let stored = String(data: bytes, encoding: .utf8),
-               Cohort.isInstallValue(stored) {
-                seed = stored
-            } else {
-                seed = Cohort.generateInstallValue()
-                try store.storeData(Data(seed.utf8), forKey: key)
-            }
-        } catch {
-            log("Cohort storage unavailable.")
-            return nil
-        }
-        let hash = Cohort.cohortHash(installValue: seed, appID: appID)
-        cohortHash = hash
+        let hash = Cohort.hash(identifier: identifier, clientSalt: config?.options.clientSalt ?? "")
+        cachedCohortHash = hash
         return hash
-    }
-
-    private func grantCohortConsent() -> CohortDeletionStatus {
-        guard configuredForCohort, let appID = config?.appID else { return .notRequired }
-        var status: CohortDeletionStatus = .notRequired
-        if requiresCohortDeletion {
-            guard let store = securedStore() else { return .failed }
-            status = deleteCohortIdentity(from: store, appID: appID)
-            if status != .deleted { return status }
-        }
-        guard !consentGranted else { return status }
-        discard()
-        consentGranted = true
-        if isForeground, !optedOut, !stopped { startSession() }
-        checkLaunchVersion()
-        return status
-    }
-
-    private func revokeCohortConsent() -> CohortDeletionStatus {
-        guard configuredForCohort, let appID = config?.appID else { return .notRequired }
-        consentGranted = false
-        cohortHash = nil
-        discard()
-        if captureOnly { return .notRequired }
-        guard let store = securedStore() else { return .failed }
-        return deleteCohortIdentity(from: store, appID: appID)
-    }
-
-    private func resetCohortIdentifier() -> CohortDeletionStatus {
-        guard configuredForCohort, consentGranted, let appID = config?.appID else { return .notRequired }
-        cohortHash = nil
-        discard()
-        if captureOnly { return .notRequired }
-        guard let store = securedStore() else { return .failed }
-        let status = deleteCohortIdentity(from: store, appID: appID)
-        if status != .deleted { return status }
-        if !optedOut, !stopped {
-            _ = resolveCohortHash()
-        }
-        return .deleted
-    }
-
-    private func deleteCohortIdentity(from store: any SecuredSeam, appID: String) -> CohortDeletionStatus {
-        do {
-            try store.deleteData(forKey: Cohort.seedKey(appID: appID))
-            requiresCohortDeletion = false
-            return .deleted
-        } catch {
-            requiresCohortDeletion = true
-            log("Cohort install value deletion failed.")
-            return .failed
-        }
     }
 
     // MARK: - Automatic lifecycle events
@@ -610,7 +535,7 @@ private actor Pipeline {
         // mode only. Zero-ID never emits these events, even with a host store.
         guard let config, let version = context?.appVersion, !checkedLaunchVersion, !optedOut, !stopped,
               config.options.automaticEvents.firstLaunchOfVersion || config.options.automaticEvents.update,
-              configuredForCohort, consentGranted,
+              configuredForCohort,
               let store = config.options.versionStore
         else { return }
 
@@ -633,20 +558,20 @@ private actor Pipeline {
     /// Buffers an event for sending. Returns whether the event was buffered or captured.
     @discardableResult
     private func capture(_ event: WireEvent, sequence: Bool = false) -> Bool {
-        // Nothing may be buffered or sent while opted out or stopped.
-        guard !optedOut, !stopped else { return false }
+        // Nothing may be buffered or sent while opted out, stopped or collection is disabled.
+        guard !optedOut, !stopped, collectionEnabled else { return false }
         var event = event
-        if captureOnly || !configuredForCohort || !consentGranted {
+        if captureOnly || !configuredForCohort {
             event.ts -= event.ts % 60
         }
-        if captureOnly || (configuredForCohort && !consentGranted) {
+        if captureOnly {
             if debugEvents.count == 100 { debugEvents.removeFirst() }
             debugEvents.append(event)
             log("Event captured locally.")
             return true
         }
         if configuredForCohort {
-            guard mailbox.canSend(cohortRevision: cohortRevision), let hash = resolveCohortHash() else { return false }
+            guard let hash = resolveCohortHash() else { return false }
             event.cohortHash = hash
             if sequence, sessionSeq < BatchValidator.maxSafeInteger {
                 sessionSeq += 1
@@ -694,8 +619,7 @@ private actor Pipeline {
 
     private func sendNext() {
         finishWaiters()
-        let revision = configuredForCohort ? cohortRevision : nil
-        guard !paused, !optedOut, !stopped, sending == nil, mailbox.canSend(cohortRevision: revision),
+        guard !paused, !optedOut, !stopped, collectionEnabled, sending == nil, mailbox.canSend(),
               let config, let encoder, pending.first?.ready == true
         else { return }
 
@@ -707,11 +631,10 @@ private actor Pipeline {
             headers: ["Authorization": "Bearer " + config.ingestKey, "Content-Type": "application/json"],
             body: encoder.encode(batch.events)
         )
-        sendTask = Task { [weak self, transport = dependencies.transport, mailbox] in
+        sendTask = Task { [weak self, transport = dependencies.transport] in
             let response: TransportResponse?
             do {
                 try Task.checkCancellation()
-                guard mailbox.canSend(cohortRevision: revision) else { return }
                 response = try await transport.send(request)
             } catch {
                 response = nil

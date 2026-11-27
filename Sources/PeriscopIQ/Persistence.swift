@@ -16,22 +16,12 @@ public protocol OptOutStore: Sendable {
 
 /// Key/value preferences seam.
 ///
-/// The Zero-ID path never writes through this seam. Cohort mode (#117) will
-/// use it for host-scoped state.
+/// The Zero-ID path never writes through this seam. Cohort mode never writes
+/// through this seam either — the cohort identifier lives in the platform
+/// source (see ``CohortIdentifier``), never in a preferences domain of its own.
 internal protocol DefaultsSeam: Sendable {
     func setValue(_ value: Bool, forKey key: String)
     func value(forKey key: String) -> Bool
-}
-
-/// Secure key-value storage seam.
-///
-/// The SDK uses this only for consented Cohort identity and opt-in version
-/// detection, or to delete that data after withdrawal. Tests inject fakes.
-internal protocol SecuredSeam: Sendable {
-    func storeData(_ data: Data, forKey key: String) throws
-    func data(forKey key: String) throws -> Data?
-    /// Removes the stored value for a key. A missing value is not an error.
-    func deleteData(forKey key: String) throws
 }
 
 /// File-system seam.
@@ -47,7 +37,7 @@ internal protocol FileSeam: Sendable {
 /// them; tests inject recording fakes to prove that.
 struct PersistenceSeams: Sendable {
     var defaults: (any DefaultsSeam)? = nil
-    var secured: (any SecuredSeam)? = nil
+    /// Legacy Keychain-seed cleanup (one-time deletion, Cohort mode only).
+    var legacySeedCleanup: (any LegacySeedCleanup)? = nil
     var files: (any FileSeam)? = nil
 }
-

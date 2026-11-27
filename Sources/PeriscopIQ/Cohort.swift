@@ -1,28 +1,12 @@
 import Foundation
-/// Cohort-mode seed and hashing (privacy spec §3.1–3.2, spec/sdk-spec.md §9).
+
+/// Cohort-mode hashing (privacy spec §3.2, sdk-spec §9).
 ///
-/// The install value is 16 random bytes rendered as 32 lowercase hex characters. It is never
-/// transmitted — only the `cohortHash` (SHA-256 of utf8(installValue + appId), 64 lowercase hex)
-/// is sent. The install value is the only client-side secret the SDK persists.
+/// `cohortHash = hex(SHA-256(utf8(identifier + clientSalt)))` — 64 lowercase
+/// hex characters. The raw identifier is never transmitted; only the hash is sent.
 enum Cohort {
-    static func seedKey(appID: String) -> String { "cohort.installValue." + appID }
-
-    static func isInstallValue(_ value: String) -> Bool {
-        value.utf8.count == 32 && value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
-    }
-
-    /// Generates a fresh install value: 16 random bytes → 32 lowercase hex characters.
-    ///
-    /// Uses `SystemRandomNumberGenerator` (cryptographically secure) — never a weak seed.
-    static func generateInstallValue() -> String {
-        var generator = SystemRandomNumberGenerator()
-        let bytes = (0..<16).map { _ in UInt8.random(in: .min ... .max, using: &generator) }
-        return bytes.map { String(format: "%02x", $0) }.joined()
-    }
-
-    /// The `cohortHash` for an install value and app id — the pinned §9 derivation.
-    static func cohortHash(installValue: String, appID: String) -> String {
-        let message = Data((installValue + appID).utf8)
+    static func hash(identifier: String, clientSalt: String) -> String {
+        let message = Data((identifier + clientSalt).utf8)
         return SHA256.hash(message).map { String(format: "%02x", $0) }.joined()
     }
 

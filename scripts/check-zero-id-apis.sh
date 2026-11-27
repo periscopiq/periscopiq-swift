@@ -28,13 +28,16 @@ is_allow_listed() {
     return 1
 }
 
-cohort_storage=("SecItem" "Keychain")
+# Cohort-storage APIs: prohibited throughout Sources/, except in the file
+# allow-listed below (the Cohort identifier source). The allow-list is
+# evaluated per pattern: a line names a file that may use the storage APIs.
+cohort_storage=("SecItemDelete" "UserDefaults(" "identifierForVendor")
 
+# Never allowed anywhere — advertising identifiers, system/uptime signals and
+# unrelated platform APIs.
 never=(
-    "UserDefaults"
     "FileManager"
     "SecKey"
-    "identifierForVendor"
     "advertisingIdentifier"
     "ASIdentifierManager"
     "systemUptime"
@@ -55,17 +58,23 @@ fi
 fail=0
 while IFS= read -r -d '' file; do
     rel="${file#./}"
-    for pattern in "${never[@]}" "${cohort_storage[@]}"; do
+    for pattern in "${never[@]}"; do
         if ! grep -n -F -e "$pattern" "$file" >/dev/null 2>&1; then
-            continue
-        fi
-        if [[ "$pattern" == "SecItem" || "$pattern" == "Keychain" ]] && is_allow_listed "$rel"; then
             continue
         fi
         echo "::error::$rel contains forbidden API '$pattern':"
         grep -n -F -e "$pattern" "$file" | head -5
         fail=1
     done
+    if ! is_allow_listed "$rel"; then
+        for pattern in "${cohort_storage[@]}"; do
+            if grep -n -F -e "$pattern" "$file" >/dev/null 2>&1; then
+                echo "::error::$rel contains cohort-storage API '$pattern':"
+                grep -n -F -e "$pattern" "$file" | head -5
+                fail=1
+            fi
+        done
+    fi
 done < <(find Sources -name '*.swift' -type f -print0)
 
 if [[ "$fail" -ne 0 ]]; then

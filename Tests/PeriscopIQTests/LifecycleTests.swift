@@ -21,7 +21,6 @@ struct LifecycleTests {
         let store = MemoryVersionStore("1.2.1")
         var options = Options()
         options.privacyMode = .cohort
-        options.cohortConsentGated = false
         options.versionStore = store
         let automaticEvents = AutomaticEvents(
             launch: disabled != "app.launch",
@@ -29,7 +28,7 @@ struct LifecycleTests {
             firstLaunchOfVersion: disabled != "app.firstLaunchOfVersion",
             update: disabled != "app.update"
         )
-        let test = TestEngine(options: options, sessionsEnabled: false, seams: PersistenceSeams(secured: FakeSecuredSeam()),
+        let test = TestEngine(options: options, sessionsEnabled: false,
                               automaticEvents: automaticEvents)
         test.engine.foreground()
         test.engine.background()
@@ -52,11 +51,9 @@ struct LifecycleTests {
         let store = MemoryVersionStore("1.2.1")
         var options = Options()
         options.privacyMode = .cohort
-        options.cohortConsentGated = false
         options.versionStore = store
         let flags = AutomaticEvents(launch: false, foreground: false, firstLaunchOfVersion: true, update: true)
-        let test = TestEngine(options: options, seams: PersistenceSeams(secured: FakeSecuredSeam()),
-                              automaticEvents: flags)
+        let test = TestEngine(options: options, automaticEvents: flags)
         await test.engine.flush()
         let tracked = try events(in: await test.transport.requests)
         #expect(tracked.map { $0["name"] } == [.string("app.firstLaunchOfVersion"), .string("app.update")])
@@ -79,21 +76,14 @@ struct LifecycleTests {
         #expect(store.lastSeenVersion() == "1.2.1")
     }
 
-    @Test func consentGatesCohortVersionEventsAtLaunchAndWithdrawalClearsVersion() async throws {
+    @Test func cohortVersionEventsEmitAtLaunchWithoutAnyConsentGate() async throws {
         let store = MemoryVersionStore("1.1.9-beta.1")
-        let storage = FakeSecuredSeam()
         var options = Options()
         options.privacyMode = .cohort
         options.versionStore = store
-        let test = TestEngine(options: options, seams: PersistenceSeams(secured: storage),
+        let test = TestEngine(options: options,
                               automaticEvents: AutomaticEvents(launch: false, foreground: false, firstLaunchOfVersion: true, update: true))
         test.engine.foreground()
-        await test.engine.flush()
-        #expect(await test.transport.requests.isEmpty)
-        #expect(store.lastSeenVersion() == "1.1.9-beta.1")
-
-        let grant = await test.engine.cohortConsent(granted: true)
-        #expect(grant == .notRequired)
         await test.engine.flush()
         let requests = await test.transport.requests
         let tracked = try events(in: requests)
@@ -103,26 +93,21 @@ struct LifecycleTests {
         #expect(requests.allSatisfy { BatchValidator.validateBatch(rawJSON: $0.utf8String).isEmpty })
         // The host store is read-only; the SDK never writes it.
         #expect(store.lastSeenVersion() == "1.1.9-beta.1")
-
-        let revoke = await test.engine.cohortConsent(granted: false)
-        #expect(revoke == .deleted)
-        await test.engine.flush()
-        #expect(storage.value(forKey: Cohort.seedKey(appID: TestEngine.appID)) == nil)
     }
 
-    @Test func cohortUpdateBaselineDoesNotCreateAnInstallValue() async {
-        let storage = FakeSecuredSeam()
+    @Test func cohortUpdateBaselineDoesNotCreateAnIdentifier() async {
+        let stub = StubCohortIdentifierSource(raw: "test-identifier")
         let store = MemoryVersionStore(nil)
         var options = Options()
         options.privacyMode = .cohort
-        options.cohortConsentGated = false
         options.versionStore = store
-        let test = TestEngine(options: options, seams: PersistenceSeams(secured: storage),
+        let test = TestEngine(options: options, identifierSource: stub,
                               automaticEvents: AutomaticEvents(launch: false, foreground: false, update: true))
         await test.engine.flush()
-        // With no previous version, no update event is emitted or sent — and no seed is created for it.
+        // With no previous version, no update event is emitted or sent — and the
+        // identifier source is never resolved for it.
         #expect(await test.transport.requests.isEmpty)
-        #expect(storage.value(forKey: Cohort.seedKey(appID: TestEngine.appID)) == nil)
+        #expect(stub.calls == 0)
         #expect(store.lastSeenVersion() == nil)
     }
 
@@ -131,11 +116,10 @@ struct LifecycleTests {
         let store = MemoryVersionStore("1.2.1")
         var options = Options()
         options.privacyMode = .cohort
-        options.cohortConsentGated = false
         options.versionStore = store
-        let test = TestEngine(options: options, seams: PersistenceSeams(secured: recorder))
+        let test = TestEngine(options: options, seams: PersistenceSeams(defaults: recorder, legacySeedCleanup: recorder, files: recorder))
         await test.engine.flush()
-        #expect(recorder.allCalls.isEmpty)
+        #expect(recorder.allCalls == ["legacySeedCleanup.deleteLegacySeed"])
         #expect(store.lastSeenVersion() == "1.2.1")
     }
 
@@ -143,13 +127,12 @@ struct LifecycleTests {
     func debugAndTestRunsCaptureAutomaticEventsWithoutSendingOrSavingVersion(suppression: String) async {
         var options = Options()
         options.privacyMode = .cohort
-        options.cohortConsentGated = false
         options.debug = suppression == "debug flag"
         if suppression == "debug environment" { options.environment = .debug }
         let store = MemoryVersionStore("1.1.5")
         options.versionStore = store
         let probe = TestProbe(isTestHarness: suppression == "harness", isPreview: suppression == "preview")
-        let test = TestEngine(options: options, probe: probe, seams: PersistenceSeams(secured: FakeSecuredSeam()),
+        let test = TestEngine(options: options, probe: probe,
                               automaticEvents: AutomaticEvents(firstLaunchOfVersion: true, update: true))
         test.engine.foreground()
         await test.engine.flush()

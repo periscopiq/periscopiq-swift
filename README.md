@@ -37,12 +37,14 @@ PeriscopIQ.info("theme", "dark")
 PeriscopIQ.info("onboarding_completed", true)
 
 var measurement = ValueOptions()
-measurement.unit = "ms"
+measurement.unit = "s"
 measurement.params = ["cached": .boolean(false)]
-PeriscopIQ.value("checkout.elapsed", 125.5, options: measurement)
+PeriscopIQ.value("checkout.elapsed", 1.25, options: measurement)
 ```
 
-Tracking calls are synchronous and safe from any thread. Calls made before configuration are dropped with a fixed diagnostic. Use lowercase event names that begin with a letter and contain only letters, digits, underscores, or periods. Use up to 10 parameters with trimmed keys of 1–32 UTF-16 code units. String values allow up to 100 UTF-16 code units, units allow up to 32, and numbers must be finite. Use predefined names and values that contain no personal information.
+Tracking calls are synchronous and safe from any thread. Calls made before configuration are dropped with a fixed diagnostic. Use lowercase event names that begin with a letter and contain only letters, digits, underscores, or periods. Use up to 10 parameters with trimmed keys of 1–32 UTF-16 code units. String values allow up to 100 UTF-16 code units and unit tokens must match `^[a-z][a-z0-9_]{0,15}$`. Done correctly, numbers follow the ingest number policy: integers below 2^24 (16,777,216) and non-integer floats with |v| ≤ 1e12 — integers larger than that look like identifiers (phone numbers, IPv4-as-integer) and are rejected as events. Events that violate these rules are dropped with a debug diagnostic instead of sent. Use predefined names and values that contain no personal information.
+
+**Number conventions:** send durations in **seconds** (unit `s` — integers cover up to ~194 days; fractions such as `0.25` give sub-second precision), not milliseconds, which fail the 2^24 integer ceiling after ~4.6 hours. Send sizes in `kb` or `mb`, and money in minor units only when it stays below 2^24 (otherwise major units with fractions).
 
 The SDK flushes at 25 events, every 30 seconds, and when it receives an Apple app-background notification. On macOS it flushes when the app resigns active status. UIKit hosts request a background task assertion. The background flush has a 10-second deadline and drops outstanding data on expiration. Call `await PeriscopIQ.flush()` to wait until current events are acknowledged or dropped. The queue holds up to 10 unsent batches and drops the oldest under pressure. Transient failures receive up to five attempts, and a 429 pauses all delivery for the server’s `Retry-After` window or the full backoff delay.
 
@@ -84,36 +86,27 @@ writes nothing to disk, UserDefaults, or Keychain.
 
 **Zero-ID** is the default. The SDK writes nothing to disk, UserDefaults, or Keychain. It rounds generated timestamps down to whole minutes and drops explicit timestamps between minutes. The only context fields are platform, OS major version, device class, app version, and locale. Delivery requires valid context. The Linux core builds and tests with injected context, lifecycle signals, and transport.
 
-**Cohort** requires server approval. When a consented event first needs delivery, the SDK creates an app-scoped install value in Apple’s device-local Keychain and derives a SHA-256 hash using the app ID. The install value stays on the device. The app developer decides whether to disable consent gating with legal guidance.
+**Cohort** requires server approval. In Cohort mode the SDK resolves the platform identifier lazily at first delivery — IDFV on iOS/tvOS/visionOS (`UIDevice.current.identifierForVendor`) and watchOS (`WKInterfaceDevice.current().identifierForVendor`) with a fixed `<platform>-fallback-<appVersion>` string when IDFV is not yet available, a generated UUID in an app-ID-scoped UserDefaults suite on macOS, and a static `<platform>-static-<appVersion>` string on Linux — and derives the cohort hash on the device as `cohortHash = hex(SHA-256(utf8(identifier + clientSalt)))` (64 lowercase hex). The raw identifier never leaves the device; only the hash is sent. The configured `clientSalt` (optional, ≤ 64 chars, empty by default) is mixed in — pass one through `options.clientSalt` and you can rotate the hash with a new salt without touching the platform identifier.
+
+An optional cross-device identity is available with `PeriscopIQ.setUserIdentifier(_:)` — `nil` reverts to the platform default. Zero-ID never reads or creates the identifier source at all.
+
+On first run in Cohort mode the SDK performs a one-time deletion of any legacy PeriscopIQ Keychain seed item (the removed random-install-value storage). The raw identifier is never read after that.
 
 ```swift
 var options = Options()
 options.privacyMode = .cohort
+options.clientSalt = "my-optional-app-salt" // ≤ 64 chars, empty by default
 PeriscopIQ.configure(
     appID: "app_REPLACE_WITH_APP_ID",
     ingestKey: "REPLACE_WITH_INGEST_KEY",
     options: options
 )
 
-// Apply the current user's choice after configuration.
-await PeriscopIQ.setCohortConsent(granted: true)
+// Optional cross-device identity — pass nil to revert to the platform default.
+PeriscopIQ.setUserIdentifier("app-scoped-user-id")
 ```
 
-The gate defaults to on and the host reapplies consent each launch. With no grant, the SDK captures in memory with Zero-ID timestamp precision and no Cohort fields. Delivery is paused because ingest requires the approved mode and a hash on Cohort requests. A grant enables subsequent delivery.
-
-`await PeriscopIQ.setCohortConsent(granted:)` and
-`await PeriscopIQ.resetCohortIdentifier()` resolve with a fixed, payload-free
-`CohortDeletionStatus` (`.deleted` / `.failed` / `.notRequired`). On `.failed`,
-the host should persist the pending-deletion state and pass it back at the next
-configuration via `options.pendingCohortDeletion = true` — the SDK then
-re-attempts the deletion at the next grant, and re-grant is blocked until it
-succeeds. The SDK itself never retains this state.
-
-Withdrawal cancels pending delivery and deletes the SDK-managed install value.
-`resetCohortIdentifier()` drops queued events and replaces the install value
-while consent is active — a capture-only run (debug, test harness, preview)
-never touches the real store. Server-side salt rotation limits retention
-analysis to a single salt period.
+The collection kill switch is the per-app `preConsentCollection` option: `.anonymous` (default) sends normally; `.none` sends nothing — events are dropped, not buffered — until the app explicitly enables collection via `await PeriscopIQ.enableCollection()`. The durable switch is host-owned; the app persists it and passes it back at the next configuration. `.none` is not a consent mechanism — it is a kill switch for strict jurisdictions. Opt-out (`await PeriscopIQ.optOut()`) stops all sending and is also host-owned. `enableCollection()` only re-enables delivery; it does not resume an opt-out.
 
 Events and session state are volatile in both modes. See the privacy-manifest guidance for the app’s disclosures and the Xcode Privacy Report check. [Privacy manifest guidance](docs/privacy-manifest.md)
 

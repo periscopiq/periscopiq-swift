@@ -19,3 +19,7 @@ Rules: every action pinned by a full commit SHA (`actions/checkout` only if need
 ## Commits and issues
 
 Never commit or push without an explicit request. Tracked work belongs on issues; keep each pull request scoped to one issue.
+
+## Dependencies
+
+The SDK has zero runtime dependencies (`scripts/check-no-deps.sh`). Dependabot (`.github/dependabot.yml`) checks Swift packages and GitHub Actions weekly; review and merge its PRs manually after CI is green, never auto-merge.

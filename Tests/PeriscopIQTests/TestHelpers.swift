@@ -102,6 +102,84 @@ final class Diagnostics: @unchecked Sendable {
     var all: [String] { lock.withLock { lines } }
 }
 
+/// A controllable wall clock for tests.
+final class TestDate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var date: Date
+
+    init(_ date: Date) { self.date = date }
+    var now: Date { lock.withLock { date } }
+    func set(_ date: Date) { lock.withLock { self.date = date } }
+}
+
+/// A controllable monotonic clock for session-duration buckets.
+final class TestMonotonicClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private let base = ContinuousClock.now
+    private var offset: TimeInterval = 0
+
+    func now() -> ContinuousClock.Instant {
+        lock.withLock { base + .seconds(offset) }
+    }
+
+    func advance(by seconds: TimeInterval) {
+        lock.withLock { offset += seconds }
+    }
+
+    func set(_ seconds: TimeInterval) {
+        lock.withLock { offset = seconds }
+    }
+}
+
+/// A controllable context gate — lets a test block the pipeline inside
+/// `configure` while tracking commands are submitted, to prove that commands
+/// are stamped at ingress.
+final class ContextGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<ContextInfo?, Never>?
+
+    func wait() async -> ContextInfo? {
+        await withCheckedContinuation { continuation in
+            lock.withLock { self.continuation = continuation }
+        }
+    }
+
+    var isWaiting: Bool { lock.withLock { continuation != nil } }
+
+    func release(_ info: ContextInfo?) {
+        let continuation = lock.withLock { () -> CheckedContinuation<ContextInfo?, Never>? in
+            let result = self.continuation
+            self.continuation = nil
+            return result
+        }
+        continuation?.resume(returning: info)
+    }
+}
+
+/// An opt-out store whose save blocks until released, used to freeze the
+/// pipeline while commands pile up behind it.
+final class BlockingOptOutStore: OptOutStore, @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Void, Never>?
+
+    func save(_ optedOut: Bool) async {
+        await withCheckedContinuation { continuation in
+            lock.withLock { self.continuation = continuation }
+        }
+    }
+
+    var isBlocked: Bool { lock.withLock { continuation != nil } }
+
+    func release() {
+        let continuation = lock.withLock { () -> CheckedContinuation<Void, Never>? in
+            let result = self.continuation
+            self.continuation = nil
+            return result
+        }
+        continuation?.resume()
+    }
+}
+
 /// Test-injectable probe. Tests that need a concrete environment/preview/
 /// harness branch pass one explicitly; the fixture-driven tests use the
 /// default (production-tagged, not in a harness).
@@ -130,6 +208,7 @@ struct TestEngine {
     let transport: MockTransport
     let timers: ManualTimers
     let diagnostics: Diagnostics
+    let monotonicClock: TestMonotonicClock
     private let identifierSource: (any CohortIdentifierSource)?
 
     /// Number of times the injected cohort identifier source resolved.
@@ -147,14 +226,18 @@ struct TestEngine {
         identifierSource: (any CohortIdentifierSource)? = nil,
         automaticEvents: AutomaticEvents? = nil,
         context: ContextInfo = Self.context,
-        now: @escaping @Sendable () -> Date = { Date(timeIntervalSince1970: 1_764_145_273) }
+        contextOverride: (@Sendable () async -> ContextInfo?)? = nil,
+        now: @escaping @Sendable () -> Date = { Date(timeIntervalSince1970: 1_764_145_273) },
+        monotonicClock: TestMonotonicClock? = nil
     ) {
         let transport = MockTransport(script)
         let timers = ManualTimers()
         let diagnostics = Diagnostics()
+        let monoClock = monotonicClock ?? TestMonotonicClock()
         self.transport = transport
         self.timers = timers
         self.diagnostics = diagnostics
+        self.monotonicClock = monoClock
 
         var resolvedOptions = options
         resolvedOptions.batchSize = batchSize
@@ -170,7 +253,10 @@ struct TestEngine {
         dependencies.transport = transport
         dependencies.sleep = { try await timers.sleep($0, $1) }
         dependencies.now = now
-        dependencies.context = { context }
+        dependencies.monotonicNow = { monoClock.now() }
+        let contextOverrideClosure = contextOverride
+        let plainContext = context
+        dependencies.context = contextOverrideClosure ?? { plainContext }
         dependencies.jitter = { $0 / 2 }
         dependencies.diagnostic = { diagnostics.append($0) }
         dependencies.environmentProbe = probe ?? TestProbe(isTestHarness: testHarness)

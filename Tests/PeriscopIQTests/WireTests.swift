@@ -12,7 +12,48 @@ struct WireTests {
         try Data(contentsOf: fixtureDirectory.appendingPathComponent(path))
     }
 
-    @Test func sharedInvalidFixturesAreRejectedWithTheirExpectedCodes() throws {
+    /// Expected (code, path) pairs for every shared invalid fixture, generated from the
+    /// server validator (`packages/schemas/src/index.ts`, `validateBatch`) — the reference.
+    /// `spec/fixtures/` is not editable; the table lives here.
+    private static let fixtureExpectations: [String: [BatchIssue]] = [
+        "app-foreground-extra-param.json": [BatchIssue(code: "E_RESERVED_NAME", path: "events.0.name")],
+        "app-id-missing-prefix.json": [BatchIssue(code: "E_APP_ID", path: "appId")],
+        "app-launch-invalid-param.json": [BatchIssue(code: "E_RESERVED_NAME", path: "events.0.name")],
+        "app-lifecycle-wrong-type.json": [BatchIssue(code: "E_RESERVED_NAME", path: "events.0.name")],
+        "app-unknown-name.json": [BatchIssue(code: "E_RESERVED_NAME", path: "events.0.name")],
+        "app-update-bad-from-version.json": [BatchIssue(code: "E_RESERVED_NAME", path: "events.0.name")],
+        "batch-too-large.json": [BatchIssue(code: "E_BATCH_TOO_LARGE", path: "")],
+        "cohort-field-format.json": [BatchIssue(code: "E_COHORT_FIELD_FORMAT", path: "events.0.cohortHash"), BatchIssue(code: "E_COHORT_FIELD_FORMAT", path: "events.1.sessionSeq")],
+        "cohort-field-in-zero-id.json": [BatchIssue(code: "E_COHORT_FIELD_IN_ZERO_ID", path: "events.0.cohortHash")],
+        "env-unknown.json": [BatchIssue(code: "E_ENV", path: "env")],
+        "event-type-unknown.json": [BatchIssue(code: "E_EVENT_TYPE", path: "events.0.type")],
+        "events-empty.json": [BatchIssue(code: "E_NO_EVENTS", path: "events")],
+        "events-not-array.json": [BatchIssue(code: "E_EVENTS_TYPE", path: "events")],
+        "info-bad-value.json": [BatchIssue(code: "E_INFO_VALUE", path: "events.0.value")],
+        "info-uppercase-value.json": [BatchIssue(code: "E_INFO_VALUE", path: "events.0.value")],
+        "name-grammar-violation.json": [BatchIssue(code: "E_NAME_GRAMMAR", path: "events.0.name")],
+        "param-key-too-long.json": [BatchIssue(code: "E_PARAM_KEY", path: "events.0.params")],
+        "param-value-too-long.json": [BatchIssue(code: "E_PARAM_VALUE", path: "events.0.params")],
+        "platform-not-allowed.json": [BatchIssue(code: "E_CONTEXT", path: "context")],
+        "privacy-mode-unknown.json": [BatchIssue(code: "E_PRIVACY_MODE", path: "privacyMode")],
+        "sdk-version-not-semver.json": [BatchIssue(code: "E_SDK", path: "sdk")],
+        "session-bad-bucket.json": [BatchIssue(code: "E_SESSION_BUCKET", path: "events.0.durationBucket")],
+        "session-bad-views-bucket.json": [BatchIssue(code: "E_SESSION_BUCKET", path: "events.0.viewsBucket")],
+        "session-feature-grammar.json": [BatchIssue(code: "E_FEATURE_GRAMMAR", path: "events.0.features")],
+        "session-id-field.json": [BatchIssue(code: "E_SESSION_ID_FIELD", path: "events.0")],
+        "session-seq.json": [BatchIssue(code: "E_SESSION_SEQ", path: "events.0")],
+        "session-too-many-features.json": [BatchIssue(code: "E_TOO_MANY_FEATURES", path: "events.0.features")],
+        "too-many-events.json": [BatchIssue(code: "E_TOO_MANY_EVENTS", path: "events")],
+        "too-many-params.json": [BatchIssue(code: "E_TOO_MANY_PARAMS", path: "events.0.params")],
+        "ts-not-coarse.json": [BatchIssue(code: "E_TS_PRECISION", path: "events.0.ts")],
+        "unit-too-long.json": [BatchIssue(code: "E_UNIT", path: "events.1.unit")],
+        "unknown-event-field.json": [BatchIssue(code: "E_UNKNOWN_FIELD", path: "events.0")],
+        "unparseable.json": [BatchIssue(code: "E_PARSE", path: "")],
+        "v-not-literal-1.json": [BatchIssue(code: "E_VERSION", path: "v")],
+        "value-event-missing-value.json": [BatchIssue(code: "E_VALUE_REQUIRED", path: "events.1.value")],
+    ]
+
+    @Test func sharedInvalidFixturesMatchTheServerReasonCodesAndPaths() throws {
         let directory = Self.fixtureDirectory.appendingPathComponent("invalid")
         let fixtures = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
             .filter { $0.pathExtension == "json" && !$0.lastPathComponent.hasSuffix(".expected.json") }
@@ -20,13 +61,42 @@ struct WireTests {
         #expect(fixtures.count == 35)
         for fixture in fixtures {
             let raw = try String(contentsOf: fixture, encoding: .utf8)
-            let expected = try JSONDecoder().decode(
-                [String: String].self,
-                from: Data(contentsOf: fixture.deletingPathExtension().appendingPathExtension("expected.json"))
-            )
-            let result = BatchValidator.validateBatch(rawJSON: raw)
-            #expect(result.first?.code == expected["code"], Comment(rawValue: fixture.lastPathComponent))
+            let expected = try #require(Self.fixtureExpectations[fixture.lastPathComponent],
+                                         Comment(rawValue: fixture.lastPathComponent))
+            let actual = BatchValidator.validateBatch(rawJSON: raw)
+            #expect(actual == expected, Comment(rawValue: fixture.lastPathComponent))
         }
+    }
+
+    /// An inline variant of the shared fixture set: `"params": []` is a record-level
+    /// problem, so the server rejects it with `E_PARAM_KEY` — the same code and path
+    /// shape as the shared params fixtures.
+    @Test func paramsArrayIsRejectedWithTheServerReasonCodeAndPath() {
+        let raw = """
+        {
+          "v": 1,
+          "appId": "app_test000000000000000000000000",
+          "env": "production",
+          "sdk": {"name": "@periscopiq/web", "version": "0.1.0"},
+          "privacyMode": "zero_id",
+          "context": {
+            "platform": "web",
+            "osMajor": 14,
+            "deviceClass": "desktop",
+            "appVersion": "1.2.3",
+            "locale": "en-US"
+          },
+          "events": [
+            {
+              "type": "view",
+              "name": "checkout",
+              "ts": 1764145200,
+              "params": []
+            }
+          ]
+        }
+        """
+        #expect(BatchValidator.validateBatch(rawJSON: raw) == [BatchIssue(code: "E_PARAM_KEY", path: "events.0.params")])
     }
 
     @Test func sharedZeroIDFixturesAreProducedByTracking() async throws {
@@ -69,7 +139,7 @@ struct WireTests {
         try Self.expectFixture(requests[0].body, named: "info-basic", normalizeSDK: true)
     }
 
-    @Test func sharedZeroIDLifecycleFixtureIsProducedByForegrounding() async throws {
+    @Test func sharedLifecycleShapeIsProducedByForegrounding() async throws {
         let test = TestEngine(sessionsEnabled: false, automaticEvents: AutomaticEvents(),
                               now: { Date(timeIntervalSince1970: 1_764_145_200) })
         test.engine.foreground()
@@ -80,7 +150,16 @@ struct WireTests {
 
         let requests = await test.transport.requests
         try #require(requests.count == 2)
-        try Self.expectFixture(requests[1].body, named: "app-lifecycle-zero-id", normalizeSDK: true)
+        for request in requests {
+            #expect(BatchValidator.validateBatch(rawJSON: request.utf8String).isEmpty)
+        }
+        // app.launch is emitted once per process start (cold, at configure); warm
+        // launch is no longer emitted (M10). Each foreground transition emits one
+        // app.foreground.
+        let events = try events(in: requests)
+        #expect(events.map { $0["name"] } == [.string("app.launch"), .string("app.foreground"), .string("app.foreground")])
+        #expect(events.first?["params"] == .object(["launch": .string("cold")]))
+        #expect(events.last?["params"] == nil)
     }
 
     @Test func encoderCanRepresentTheCohortLifecycleFixture() throws {
@@ -101,7 +180,8 @@ struct WireTests {
     @Test func sessionLifecycleLocallyProducesTheSharedSessionFixture() async throws {
         let end = Date(timeIntervalSince1970: 1_764_145_219)
         let clock = TestDate(end.addingTimeInterval(-15))
-        let test = TestEngine(sessionsEnabled: true, now: { clock.now })
+        let monoClock = TestMonotonicClock()
+        let test = TestEngine(sessionsEnabled: true, now: { clock.now }, monotonicClock: monoClock)
         test.engine.foreground()
         test.engine.track(.view, "home", ts: nil, params: nil)
         test.engine.track(.feature, "checkout", ts: nil, params: nil)
@@ -110,6 +190,7 @@ struct WireTests {
         // Track and flush the inputs so the worker observes the start time.
         await test.engine.flush()
         clock.set(end)
+        monoClock.set(15)
         test.engine.background()
         await test.engine.flush(background: true)
         test.engine.background()
@@ -120,7 +201,7 @@ struct WireTests {
     }
 
     @Test func sessionSummaryCapsViewsAndDeduplicatesAndCapsFeatures() throws {
-        let start = Date(timeIntervalSince1970: 1_764_145_200)
+        let start = ContinuousClock.now
         var summary = SessionSummary(start: start)
         for _ in 0..<30 { summary.record(WireEvent(type: "view", ts: 0, name: "home")) }
         for index in 0..<22 {
@@ -128,7 +209,7 @@ struct WireTests {
             summary.record(event)
             summary.record(event)
         }
-        let session = try #require(summary.event(endingAt: start.addingTimeInterval(1_800)))
+        let session = try #require(summary.event(endingAt: start + .seconds(1_800), ts: Date(timeIntervalSince1970: 1_764_147_000)))
         #expect(session.durationBucket == "30m+")
         #expect(session.viewsBucket == "21+")
         #expect(session.features == (0..<20).map { "feature_\($0)" })
@@ -143,10 +224,11 @@ struct WireTests {
         (600.0, 21, "10-30m", "21+"), (1_799.99, 21, "10-30m", "21+"), (1_800.0, 21, "30m+", "21+")
     ])
     func sessionBucketBoundaries(duration: TimeInterval, views: Int, durationBucket: String, viewsBucket: String) throws {
-        let start = Date(timeIntervalSince1970: 1_764_145_200)
+        let start = ContinuousClock.now
+        let ts = Date(timeIntervalSince1970: 1_764_145_200)
         var summary = SessionSummary(start: start)
         for _ in 0..<views { summary.record(WireEvent(type: "view", ts: 0, name: "home")) }
-        let event = try #require(summary.event(endingAt: start.addingTimeInterval(duration)))
+        let event = try #require(summary.event(endingAt: start + .seconds(duration), ts: ts))
         #expect(event.durationBucket == durationBucket)
         #expect(event.viewsBucket == viewsBucket)
     }
@@ -237,11 +319,3 @@ struct WireTests {
     }
 }
 
-private final class TestDate: @unchecked Sendable {
-    private let lock = NSLock()
-    private var date: Date
-
-    init(_ date: Date) { self.date = date }
-    var now: Date { lock.withLock { date } }
-    func set(_ date: Date) { lock.withLock { self.date = date } }
-}

@@ -23,6 +23,18 @@ struct InfoTests {
         #expect(info.map { $0["value"] } == [.string("dark"), .string("light")])
     }
 
+    @Test func infoAdmissionIsBoundedPerSession() async throws {
+        // At most 100 distinct info names are admitted per session; the 101st is dropped.
+        let test = TestEngine()
+        for index in 0..<101 {
+            test.engine.info("name_\(index)", .token("value"), ts: nil)
+        }
+        await test.engine.flush()
+        let tracked = try events(in: await test.transport.requests)
+        #expect(tracked.count == 100)
+        #expect(test.diagnostics.all.filter { $0 == "Info dropped (admission cap reached)." }.count == 1)
+    }
+
     @Test func rejectsInvalidValuesAndReservedNamesWithoutReplacingTheFirstValidValue() async throws {
         let test = TestEngine()
         for token in ["free text", "UPPERCASE", "", String(repeating: "a", count: 33), "dark\n"] {

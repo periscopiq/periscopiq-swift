@@ -244,6 +244,100 @@ struct EngineTests {
         #expect(test.diagnostics.all == ["Event captured locally."])
     }
 
+    @Test func backgroundDeadlineEvictsOnlyItsOwnBatchBoundary() async throws {
+        // A background flush deadline must drop only the batches its flush covered —
+        // later foreground events and the new session survive the expiration.
+        let test = TestEngine(batchSize: 1, script: [.blocked])
+        test.track("active")
+        try #require(await eventually { await test.transport.requests.count == 1 })
+        test.engine.background()
+        let flush = Task { await test.engine.flush(background: true) }
+        try #require(await eventually { await test.timers.has(.background) })
+        // A quick foreground return while the old flush is still pending.
+        test.engine.foreground()
+        test.track("new_event")
+        // Fire the deadline: the covered batches (in-flight + session event) are evicted.
+        #expect(await test.timers.fire(.background) == 10)
+        await flush.value
+        await test.engine.flush()
+        let requests = await test.transport.requests
+        let names = try events(in: Array(requests.dropFirst())).map { $0["name"] }
+        #expect(names == [.string("new_event")])
+        // The in-flight covered batch was cancelled, not resent.
+        #expect(requests.count == 2)
+    }
+
+    @Test func activityTimestampsAreStampedAtIngressNotProcessingTime() async throws {
+        // The pipeline is blocked inside configure; the track command waits in the
+        // mailbox. The wire timestamp must come from ingress, not processing time.
+        let gate = ContextGate()
+        let clock = TestDate(Date(timeIntervalSince1970: 1_764_145_123))
+        let test = TestEngine(contextOverride: { await gate.wait() }, now: { clock.now })
+        try #require(await eventually { gate.isWaiting })
+        // The track is submitted while the pipeline is blocked, then the wall clock
+        // advances; the ingress timestamp must freeze at the submit time.
+        test.track("early")
+        clock.set(Date(timeIntervalSince1970: 1_764_145_999))
+        gate.release(TestEngine.context)
+        await test.engine.flush()
+        let tracked = try events(in: await test.transport.requests)
+        // 1_764_145_123 quantized to the minute: 1_764_145_080.
+        #expect(tracked.first?["ts"] == JSONValue.integer(1_764_145_080))
+    }
+
+    @Test func inactivityExpiryIsSerializedWithPendingCommands() async throws {
+        // Activity submitted before the inactivity cutoff must not lose its session
+        // to a serialized expiry command.
+        let store = BlockingOptOutStore()
+        let test = TestEngine(optOutStore: store)
+        test.engine.foreground()
+        test.track("warmup")
+        try #require(await eventually { await test.timers.has(.inactivity) })
+        // Block the pipeline inside the opt-in save so the commands pile up behind it.
+        let optInTask = Task { await test.engine.optIn() }
+        try #require(await eventually { await store.isBlocked })
+        test.track("recent")
+        #expect(await test.timers.fire(.inactivity) == 300)
+        // The stale expiry command is now queued behind the recent track command.
+        store.release()
+        await optInTask.value
+        await test.engine.flush()
+        var requests = await test.transport.requests
+        let names = try events(in: requests).map { $0["name"] }
+        #expect(names == [.string("warmup"), .string("recent")])
+        // The session survived the stale expiry — no session event yet.
+        #expect(try events(in: requests).compactMap { $0["type"] }.allSatisfy { $0 != .string("session") })
+        // A background ends the session and emits exactly one session event.
+        test.engine.background()
+        await test.engine.flush(background: true)
+        requests = await test.transport.requests
+        let sessionEvents = try events(in: requests).filter { $0["type"] == .string("session") }
+        #expect(sessionEvents.count == 1)
+        // The session contains the two warmup/recent events (0 views, 0 features).
+        let session = try #require(sessionEvents.first)
+        #expect(session["durationBucket"] == .string("lt10s"))
+        #expect(session["viewsBucket"] == .string("0"))
+        #expect(session["features"] == nil)
+    }
+
+    @Test func invalidCallsDoNotConsumeTrackingCapacity() async throws {
+        // Malformed calls are diagnostics, not tracking events — they must not
+        // consume the mailbox's 1,000-command tracking budget.
+        let gate = ContextGate()
+        let test = TestEngine(batchSize: 100, contextOverride: { await gate.wait() })
+        try #require(await eventually { gate.isWaiting })
+        test.track("valid_0")
+        for index in 1..<1_000 { test.track("valid_to_\(index)") }
+        for index in 0..<1_100 { test.track("INVALID_\(index)") }
+        gate.release(TestEngine.context)
+        await test.engine.flush()
+        let tracked = try events(in: await test.transport.requests)
+        // Every valid event made it through; the invalid calls produced only diagnostics.
+        #expect(tracked.count == 1_000)
+        #expect(tracked.contains(where: { $0["name"] == .string("valid_0") }))
+        #expect(test.diagnostics.all.filter { $0 == "Event dropped (E_NAME_GRAMMAR)." }.count == 1_100)
+    }
+
     @Test func byteLimitSplitsBatchesEvenBelowCountLimit() async throws {
         let test = TestEngine(batchSize: 100)
         let params = Dictionary(uniqueKeysWithValues: (0..<10).map {

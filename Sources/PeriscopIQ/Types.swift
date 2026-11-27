@@ -48,7 +48,7 @@ public enum Environment: Sendable, Equatable, Hashable {
 /// `update` default to `false` (off). An event that is disabled — or that the
 /// SDK cannot detect (Zero-ID without a host version store) — is never sent.
 public struct AutomaticEvents: Sendable, Equatable {
-    /// `app.launch` (cold/warm) at app launch. Default `true`.
+    /// `app.launch` (cold) once per process start. Default `true`.
     public var launch: Bool = true
     /// `app.foreground` at each foreground transition. Default `true`.
     public var foreground: Bool = true

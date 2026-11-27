@@ -7,6 +7,9 @@ final class Engine: Sendable {
         enum Timer: Sendable, Equatable { case interval, retry, background, inactivity }
         var transport: any Transport = URLSessionTransport()
         var now: @Sendable () -> Date = { Date() }
+        /// Monotonic clock used for the session duration bucket. Never moves
+        /// backward and is unaffected by wall-clock adjustments.
+        var monotonicNow: @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now }
         var sleep: @Sendable (TimeInterval, Timer) async throws -> Void = { seconds, _ in
             // Sleep in bounded chunks so even a very long Retry-After is representable.
             var remaining = seconds
@@ -50,6 +53,13 @@ final class Engine: Sendable {
 
     deinit { mailbox.finish() }
 
+    /// Ingress timestamps: every command is stamped here, before it enters the
+    /// mailbox, so pipeline processing time never leaks into wire timestamps or
+    /// session boundaries.
+    private func ingress() -> (wall: Date, monotonic: ContinuousClock.Instant) {
+        (dependencies.now(), dependencies.monotonicNow())
+    }
+
     private func probe() -> any EnvironmentProbe {
         dependencies.environmentProbe ?? DefaultEnvironmentProbe()
     }
@@ -57,32 +67,38 @@ final class Engine: Sendable {
     func configure(appID: String, ingestKey: String, options: Options) {
         var resolved = options
         if resolved.environment == nil { resolved.environment = probe().environment() }
-        mailbox.submit(.configure(Config(appID: appID, ingestKey: ingestKey, options: resolved)))
+        let (wall, mono) = ingress()
+        mailbox.submit(.configure(
+            Config(appID: appID, ingestKey: ingestKey, options: resolved), wall: wall, monotonic: mono
+        ))
     }
 
     func track(_ type: EventType, _ name: String, ts: Int64?, params: [String: ParamValue]?, value: Double? = nil, unit: String? = nil) {
-        let timestamp = ts ?? BatchValidator.timestamp(dependencies.now()) ?? -1
+        let (wall, mono) = ingress()
+        let timestamp = ts ?? BatchValidator.timestamp(wall) ?? -1
         if let code = BatchValidator.eventValidationCode(
             type: type, name: name, ts: timestamp, params: params, value: value, unit: unit
         ) {
             mailbox.submit(.invalid(code))
             return
         }
-        mailbox.submit(.event(WireEvent(
-            type: type.wireValue, ts: timestamp, name: name, params: params, value: value, unit: unit
-        ), explicitTimestamp: ts != nil))
+        mailbox.submit(.event(
+            WireEvent(type: type.wireValue, ts: timestamp, name: name, params: params, value: value, unit: unit),
+            explicitTimestamp: ts != nil, wall: wall, monotonic: mono
+        ))
     }
 
     /// Records an `info` event (spec §3). The dedup and delivery happen in the pipeline;
     /// this ingress only computes the wire data and validates the API boundary.
     func info(_ name: String, _ value: InfoValue, ts: Int64?) {
-        let timestamp = ts ?? BatchValidator.timestamp(dependencies.now()) ?? -1
+        let (wall, mono) = ingress()
+        let timestamp = ts ?? BatchValidator.timestamp(wall) ?? -1
         if let code = BatchValidator.infoValidationCode(name: name, value: value, ts: timestamp) {
             mailbox.submit(.invalid(code))
             return
         }
         let event = WireEvent(type: "info", ts: timestamp, name: name, infoValue: value)
-        mailbox.submit(.info(event, explicitTimestamp: ts != nil))
+        mailbox.submit(.info(event, explicitTimestamp: ts != nil, wall: wall, monotonic: mono))
     }
 
     /// Sets a cross-device identifier for the cohort hash (Cohort mode only).
@@ -101,7 +117,26 @@ final class Engine: Sendable {
         }
     }
 
-    func background() { mailbox.submit(.background) }
+    func background() {
+        let (wall, mono) = ingress()
+        mailbox.submit(.background(wall: wall, monotonic: mono))
+    }
+
+    /// Ends the foreground session and flushes — one ordered operation, behind a single
+    /// ticket so callers can cancel it as a whole (e.g. the UIKit background-task
+    /// expiration handler). The flush carries the 10-second background deadline.
+    func backgroundAndFlush() async {
+        let (wall, mono) = ingress()
+        let ticket = FlushTicket()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                mailbox.submit(.backgroundFlush(ticket, continuation: continuation, wall: wall, monotonic: mono))
+            }
+        } onCancel: {
+            ticket.cancel()
+            mailbox.submit(.cancelFlush(ticket))
+        }
+    }
 
     func flush(background: Bool = false) async {
         let ticket = FlushTicket()
@@ -115,7 +150,10 @@ final class Engine: Sendable {
         }
     }
 
-    func foreground() { mailbox.submit(.foreground) }
+    func foreground() {
+        let (wall, mono) = ingress()
+        mailbox.submit(.foreground(wall: wall, monotonic: mono))
+    }
 
     /// Stops sending and discards buffered events. Resolves after the host
     /// opt-out store callback — if any — has finished.
@@ -143,22 +181,26 @@ private final class FlushTicket: @unchecked Sendable {
 }
 
 private enum Command: Sendable {
-    case configure(Config?)
-    case event(WireEvent, explicitTimestamp: Bool)
-    case info(WireEvent, explicitTimestamp: Bool)
+    case configure(Config?, wall: Date, monotonic: ContinuousClock.Instant)
+    case event(WireEvent, explicitTimestamp: Bool, wall: Date, monotonic: ContinuousClock.Instant)
+    case info(WireEvent, explicitTimestamp: Bool, wall: Date, monotonic: ContinuousClock.Instant)
     case invalid(String)
     case flush(FlushTicket, CheckedContinuation<Void, Never>, background: Bool)
     case cancelFlush(FlushTicket)
-    case foreground
-    case background
+    case foreground(wall: Date, monotonic: ContinuousClock.Instant)
+    case background(wall: Date, monotonic: ContinuousClock.Instant)
+    case backgroundFlush(FlushTicket, continuation: CheckedContinuation<Void, Never>, wall: Date, monotonic: ContinuousClock.Instant)
     case optOut(CheckedContinuation<Void, Never>)
     case optIn(Int, CheckedContinuation<Void, Never>)
     case setUserIdentifier(String?)
     case enableCollection(CheckedContinuation<Void, Never>)
+    /// `generation` identifies the timer it armed; only the matching generation is
+    /// applied, which is what makes expiration serialized with the rest of the queue.
+    case inactivityExpiry(generation: Int, wall: Date, monotonic: ContinuousClock.Instant)
 
     var isTracking: Bool {
         switch self {
-        case .event, .info, .invalid: true
+        case .event, .info: true
         default: false
         }
     }
@@ -234,6 +276,7 @@ private final class Mailbox: @unchecked Sendable {
     func canSend() -> Bool {
         lock.withLock { sendingAllowed }
     }
+
     func finish() { signal.finish() }
 }
 
@@ -277,6 +320,7 @@ private actor Pipeline {
     private var debugEvents: [WireEvent] = []
     private var session: SessionSummary?
     private var inactivityTask: Task<Void, Never>?
+    private var inactivityGeneration = 0
     private var context: ContextInfo?
     private var cohortIdentifierSource: (any CohortIdentifierSource)? = nil
     private var sessionSeq: Int64 = 0
@@ -288,6 +332,11 @@ private actor Pipeline {
     private var explicitUserIdentifier: String? = nil
     private var cachedIdentifier: String? = nil
     private var cachedCohortHash: String? = nil
+
+    /// Maximum distinct info names admitted per session. A name admitted is dropped with
+    /// a fixed diagnostic once the cap is reached; the cap keeps the per-session dedup set
+    /// bounded (sdk-spec §3.2).
+    static let maxInfoNamesPerSession = 100
 
     init(dependencies: Engine.Dependencies, mailbox: Mailbox) {
         self.dependencies = dependencies
@@ -346,12 +395,16 @@ private actor Pipeline {
 
     func process(_ command: Command) async {
         switch command {
-        case .configure(let config):
-            await configure(config)
-        case .event(let event, let explicitTimestamp):
-            if canTrack(event, explicitTimestamp: explicitTimestamp) { track(event) }
-        case .info(let event, let explicitTimestamp):
-            if canTrack(event, explicitTimestamp: explicitTimestamp) { trackInfo(event) }
+        case .configure(let config, let wall, let mono):
+            await configure(config, wall: wall, monotonic: mono)
+        case .event(let event, let explicitTimestamp, let wall, let mono):
+            if canTrack(event, explicitTimestamp: explicitTimestamp) {
+                track(event, wall: wall, monotonic: mono)
+            }
+        case .info(let event, let explicitTimestamp, let wall, let mono):
+            if canTrack(event, explicitTimestamp: explicitTimestamp) {
+                trackInfo(event, wall: wall, monotonic: mono)
+            }
         case .invalid(let code):
             if config == nil {
                 log("Event dropped before configuration.")
@@ -360,7 +413,6 @@ private actor Pipeline {
             }
         case .flush(let ticket, let continuation, let background):
             if ticket.isCancelled {
-                if background { discard() }
                 continuation.resume()
                 return
             }
@@ -372,22 +424,38 @@ private actor Pipeline {
             flushReadyBatches()
         case .cancelFlush(let ticket):
             cancelFlush(ticket)
-        case .foreground:
+        case .foreground(let wall, let mono):
             guard config != nil, !isForeground else { return }
             isForeground = true
-            endSession()
+            endSession(at: wall, monotonic: mono)
             guard !optedOut, !stopped else { return }
-            startSession()
-            let automaticEvents = config?.options.automaticEvents
-            if hasBackgrounded, automaticEvents?.launch == true {
-                emitAppEvent("app.launch", params: ["launch": .string("warm")])
+            startSession(at: wall, monotonic: mono)
+            if config?.options.automaticEvents.foreground == true {
+                emitAppEvent("app.foreground", params: nil, ts: wall)
             }
-            if automaticEvents?.foreground == true { emitAppEvent("app.foreground") }
-        case .background:
+        case .background(let wall, let mono):
             guard config != nil else { return }
             isForeground = false
             hasBackgrounded = true
-            endSession()
+            endSession(at: wall, monotonic: mono)
+        case .backgroundFlush(let ticket, let continuation, let wall, let mono):
+            if ticket.isCancelled {
+                continuation.resume()
+                return
+            }
+            guard config != nil else {
+                continuation.resume()
+                return
+            }
+            isForeground = false
+            hasBackgrounded = true
+            endSession(at: wall, monotonic: mono)
+            let deadline = Task { [weak self, sleep = dependencies.sleep] in
+                do { try await sleep(10, .background) } catch { return }
+                await self?.cancelFlush(ticket)
+            }
+            waiters.append(Waiter(ticket: ticket, through: lastBatchID, continuation: continuation, deadline: deadline))
+            flushReadyBatches()
         case .optOut(let continuation):
             optedOut = true
             discard()
@@ -405,10 +473,13 @@ private actor Pipeline {
             collectionEnabled = true
             sendNext()
             continuation.resume()
+        case .inactivityExpiry(let generation, let wall, let mono):
+            guard generation == inactivityGeneration else { return }
+            endSession(at: wall, monotonic: mono)
         }
     }
 
-    private func configure(_ config: Config?) async {
+    private func configure(_ config: Config?, wall: Date, monotonic: ContinuousClock.Instant) async {
         // A configured app instance has a single configuration, including after a
         // terminal ingest response. An invalid initial call may be corrected.
         guard self.config == nil else { return }
@@ -452,9 +523,9 @@ private actor Pipeline {
             }
         }
         if config.options.automaticEvents.launch {
-            emitAppEvent("app.launch", params: ["launch": .string("cold")])
+            emitAppEvent("app.launch", params: ["launch": .string("cold")], ts: wall)
         }
-        checkLaunchVersion()
+        checkLaunchVersion(ts: wall)
     }
 
     private func canTrack(_ event: WireEvent, explicitTimestamp: Bool) -> Bool {
@@ -470,20 +541,24 @@ private actor Pipeline {
         return true
     }
 
-    private func track(_ event: WireEvent) {
+    private func track(_ event: WireEvent, wall: Date, monotonic: ContinuousClock.Instant) {
         if isForeground || !hasBackgrounded {
-            if session == nil { startSession() } else { resetInactivityTimer() }
+            if session == nil { startSession(at: wall, monotonic: monotonic) } else { resetInactivityTimer() }
             if sessionsEnabled { session?.record(event) }
         }
         capture(event, sequence: session != nil)
     }
 
-    private func trackInfo(_ event: WireEvent) {
+    private func trackInfo(_ event: WireEvent, wall: Date, monotonic: ContinuousClock.Instant) {
         guard let name = event.name, isForeground || !hasBackgrounded else { return }
         // Info can be the first event in a session, but only custom tracking calls
         // count as activity that extends a running session.
-        if session == nil { startSession() }
+        if session == nil { startSession(at: wall, monotonic: monotonic) }
         guard !infoEmittedNames.contains(name) else { return }
+        guard infoEmittedNames.count < Self.maxInfoNamesPerSession else {
+            log("Info dropped (admission cap reached).")
+            return
+        }
         if capture(event) {
             infoEmittedNames.insert(name)
         }
@@ -530,7 +605,7 @@ private actor Pipeline {
 
     // MARK: - Automatic lifecycle events
 
-    private func checkLaunchVersion() {
+    private func checkLaunchVersion(ts: Date) {
         // Version history is read-only host-owned input, consulted in Cohort
         // mode only. Zero-ID never emits these events, even with a host store.
         guard let config, let version = context?.appVersion, !checkedLaunchVersion, !optedOut, !stopped,
@@ -543,15 +618,15 @@ private actor Pipeline {
         let previous = store.lastSeenVersion()
         guard previous != version else { return }
         if config.options.automaticEvents.firstLaunchOfVersion {
-            emitAppEvent("app.firstLaunchOfVersion")
+            emitAppEvent("app.firstLaunchOfVersion", params: nil, ts: ts)
         }
         if config.options.automaticEvents.update, let previous, let bucket = Cohort.majorMinor(previous) {
-            emitAppEvent("app.update", params: ["fromVersion": .string(bucket)])
+            emitAppEvent("app.update", params: ["fromVersion": .string(bucket)], ts: ts)
         }
     }
 
-    private func emitAppEvent(_ name: String, params: [String: ParamValue]? = nil) {
-        guard let ts = BatchValidator.timestamp(dependencies.now()) else { return }
+    private func emitAppEvent(_ name: String, params: [String: ParamValue]? = nil, ts: Date) {
+        guard let ts = BatchValidator.timestamp(ts) else { return }
         capture(WireEvent(type: "event", ts: ts, name: name, params: params))
     }
 
@@ -736,14 +811,28 @@ private actor Pipeline {
 
     private func cancelFlush(_ ticket: FlushTicket) {
         guard let index = waiters.firstIndex(where: { $0.ticket === ticket }) else { return }
-        if waiters[index].deadline != nil {
-            discard()
-        } else {
-            waiters.remove(at: index).continuation.resume()
+        let waiter = waiters.remove(at: index)
+        waiter.deadline?.cancel()
+        waiter.continuation.resume()
+        // A background flush evicts only its own batch boundary — later foreground
+        // events and the new session must survive the deadline or manual cancel.
+        if waiter.deadline != nil {
+            evictCoveredBatches(through: waiter.through)
         }
+        sendNext()
+    }
+
+    private func evictCoveredBatches(through: Int) {
+        if let current = sending, current.id <= through {
+            sendTask?.cancel()
+            sendTask = nil
+            sending = nil
+        }
+        pending.removeAll { $0.id <= through }
     }
 
     private func discard() {
+        inactivityGeneration += 1
         sendTask?.cancel()
         sendTask = nil
         sending = nil
@@ -762,32 +851,37 @@ private actor Pipeline {
         discard()
     }
 
-    private func startSession() {
+    private func startSession(at wall: Date, monotonic: ContinuousClock.Instant) {
         sessionSeq = 0
-        session = SessionSummary(start: dependencies.now())
+        session = SessionSummary(start: monotonic)
         resetInactivityTimer()
     }
 
     private func resetInactivityTimer() {
+        inactivityGeneration += 1
+        let generation = inactivityGeneration
         inactivityTask?.cancel()
         inactivityTask = Task { [weak self, sleep = dependencies.sleep] in
             do { try await sleep(300, .inactivity) } catch { return }
             guard !Task.isCancelled else { return }
-            await self?.endSessionIfCurrent()
+            await self?.submitInactivityExpiry(generation)
         }
     }
 
-    private func endSessionIfCurrent() {
-        if !Task.isCancelled { endSession() }
+    private func submitInactivityExpiry(_ generation: Int) {
+        let wall = dependencies.now()
+        let mono = dependencies.monotonicNow()
+        mailbox.submit(.inactivityExpiry(generation: generation, wall: wall, monotonic: mono))
     }
 
-    private func endSession() {
+    private func endSession(at wall: Date, monotonic: ContinuousClock.Instant) {
+        inactivityGeneration += 1
         inactivityTask?.cancel()
         infoEmittedNames.removeAll()
         let summary = session
         session = nil
         sessionSeq = 0
-        if sessionsEnabled, let event = summary?.event(endingAt: dependencies.now()) {
+        if sessionsEnabled, let event = summary?.event(endingAt: monotonic, ts: wall) {
             capture(event)
         }
     }

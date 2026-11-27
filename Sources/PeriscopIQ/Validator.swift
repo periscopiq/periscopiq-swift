@@ -57,12 +57,31 @@ enum BatchValidator {
     static let cohortHashRegex = try! NSRegularExpression(
         pattern: #"^[0-9a-f]{64}$"#, options: []
     )
+    /// Shape-level grammar for the reserved `app.*` namespace — shape-valid only; the
+    /// semantic gate rejects anything but the documented names (#177).
+    static let appNameRegex = try! NSRegularExpression(
+        pattern: #"^app\.[a-z][a-zA-Za-z0-9_.]{0,63}$"#, options: []
+    )
+    /// Info-event value grammar: boolean or short enum token (#176).
+    static let infoValueRegex = try! NSRegularExpression(
+        pattern: #"^[a-z0-9][a-z0-9_.-]{0,31}$"#, options: []
+    )
+    /// `app.update`'s `fromVersion` grammar — a coarse major.minor bucket (e.g. `2.3`).
+    static let versionBucketRegex = try! NSRegularExpression(
+        pattern: #"^[0-9]+\.[0-9]+$"#, options: []
+    )
+
+    /// Reserved `app.*` namespace prefix.
+    static let appNamespacePrefix = "app."
+
+    /// Fields whose key looks like a session identifier — never accepted, in any mode.
+    static let sessionIDFieldKeys: Set<String> = ["sessionid", "session_id", "sid", "session_identifier"]
 
     static let platformValues: Set<String> = ["ios", "android", "web", "macos", "windows", "linux", "other"]
     static let deviceClassValues: Set<String> = ["phone", "tablet", "desktop", "tv", "watch", "headset"]
     static let envValues: Set<String> = ["production", "testflight", "debug"]
     static let privacyModeValues: Set<String> = ["zero_id", "cohort"]
-    static let eventTypeValues: Set<String> = ["view", "feature", "event", "value"]
+    static let eventTypeValues: Set<String> = ["view", "feature", "event", "value", "session", "info"]
 
     // ECMAScript String.trim() whitespace, including BOM and excluding U+0085.
     private static let jsWhitespace = CharacterSet(
@@ -147,8 +166,11 @@ enum BatchValidator {
             events = rawEvents
         }
 
-        // 4. Semantic per-mode rules.
-        validateModeSemantics(events: events, privacyMode: privacyMode, errors: &errors)
+        // 4. Semantic rules: the reserved `app.*` namespace, then the per-mode rules.
+        if errors.isEmpty {
+            validateAppEventNamespace(events: events, errors: &errors)
+            validateModeSemantics(events: events, privacyMode: privacyMode, errors: &errors)
+        }
 
         return errors
     }
@@ -265,25 +287,40 @@ enum BatchValidator {
             return
         }
 
-        if obj["type"] == .string("session") {
-            validateSession(obj, path: path, errors: &errors)
+        // Session id-like field keys are rejected on ANY event, in any mode.
+        if obj.keys.contains(where: { sessionIDFieldKeys.contains($0.lowercased()) }) {
+            errors.append(BatchIssue(code: "E_SESSION_ID_FIELD", path: path))
             return
         }
 
-        var allowed: Set<String> = ["type", "name", "ts", "params", "cohortHash", "sessionSeq"]
-        if obj["type"] == .string("value") { allowed.formUnion(["value", "unit"]) }
-        if !Set(obj.keys).isSubset(of: allowed) {
-            errors.append(BatchIssue(code: "E_UNKNOWN_FIELD", path: path))
-        }
-
-        guard case .string(let eventType) = obj["type"], eventTypeValues.contains(eventType) else {
+        guard case .string(let eventType) = obj["type"] else {
             errors.append(BatchIssue(code: "E_EVENT_TYPE", path: "\(path).type"))
             return
         }
 
-        // name — required, grammar
+        if eventType == "session" {
+            validateSession(obj, path: path, errors: &errors)
+            return
+        }
+        if eventType == "info" {
+            validateInfoEvent(obj, path: path, errors: &errors)
+            return
+        }
+
+        var allowed: Set<String> = ["type", "name", "ts", "params", "cohortHash", "sessionSeq"]
+        if eventType == "value" { allowed.formUnion(["value", "unit"]) }
+        if !Set(obj.keys).isSubset(of: allowed) {
+            errors.append(BatchIssue(code: "E_UNKNOWN_FIELD", path: path))
+        }
+
+        guard eventTypeValues.contains(eventType) else {
+            errors.append(BatchIssue(code: "E_EVENT_TYPE", path: "\(path).type"))
+            return
+        }
+
+        // name — required, grammar (regular + reserved app.* shape)
         switch obj["name"] {
-        case .string(let s) where matches(nameRegex, s):
+        case .string(let s) where matches(nameRegex, s) || matches(appNameRegex, s):
             break
         default:
             errors.append(BatchIssue(code: "E_NAME_GRAMMAR", path: "\(path).name"))
@@ -343,16 +380,60 @@ enum BatchValidator {
         }
     }
 
-    private static func validateSession(_ obj: [String: JSONValue], path: String, errors: inout [BatchIssue]) {
-        let identifiers: Set<String> = ["sessionId", "session_id", "sessionID", "sid", "session_identifier"]
-        if !identifiers.isDisjoint(with: obj.keys) {
-            errors.append(BatchIssue(code: "E_SESSION_ID_FIELD", path: path))
-        }
-        if obj["sessionSeq"] != nil {
+    /// Info events (#176): a closed strict object — `type`, `name`, `value`, `ts`,
+    /// `cohortHash` (no `params`/`sessionSeq`/`unit`/`durationBucket`/`viewsBucket`/`features`).
+    private static func validateInfoEvent(_ obj: [String: JSONValue], path: String, errors: inout [BatchIssue]) {
+        if obj["sessionSeq"] != nil || obj["session_seq"] != nil {
             errors.append(BatchIssue(code: "E_SESSION_SEQ", path: path))
         }
-        let allowed: Set<String> = ["type", "ts", "durationBucket", "viewsBucket", "features", "cohortHash", "sessionSeq"]
-        if !Set(obj.keys).subtracting(identifiers).isSubset(of: allowed) {
+        let allowed: Set<String> = ["type", "name", "value", "ts", "cohortHash", "sessionSeq", "session_seq"]
+        if !Set(obj.keys).isSubset(of: allowed) {
+            errors.append(BatchIssue(code: "E_UNKNOWN_FIELD", path: path))
+        }
+
+        // name — required, grammar (regular + reserved app.* shape)
+        switch obj["name"] {
+        case .string(let s) where matches(nameRegex, s) || matches(appNameRegex, s):
+            break
+        default:
+            errors.append(BatchIssue(code: "E_NAME_GRAMMAR", path: "\(path).name"))
+        }
+
+        // value — required: boolean or short enum token
+        switch obj["value"] {
+        case .bool:
+            break
+        case .string(let s) where matches(infoValueRegex, s):
+            break
+        default:
+            errors.append(BatchIssue(code: "E_INFO_VALUE", path: "\(path).value"))
+        }
+
+        // ts — required, integer >= 0
+        switch jsonInt(obj["ts"]) {
+        case .some(let n) where n >= 0:
+            break
+        default:
+            errors.append(BatchIssue(code: "E_TS_PRECISION", path: "\(path).ts"))
+        }
+
+        // cohortHash — optional, 64 lowercase hex
+        if let cohortHash = obj["cohortHash"] {
+            switch cohortHash {
+            case .string(let s) where matches(cohortHashRegex, s):
+                break
+            default:
+                errors.append(BatchIssue(code: "E_COHORT_FIELD_FORMAT", path: "\(path).cohortHash"))
+            }
+        }
+    }
+
+    private static func validateSession(_ obj: [String: JSONValue], path: String, errors: inout [BatchIssue]) {
+        if obj["sessionSeq"] != nil || obj["session_seq"] != nil {
+            errors.append(BatchIssue(code: "E_SESSION_SEQ", path: path))
+        }
+        let allowed: Set<String> = ["type", "ts", "durationBucket", "viewsBucket", "features", "cohortHash", "sessionSeq", "session_seq"]
+        if !Set(obj.keys).isSubset(of: allowed) {
             errors.append(BatchIssue(code: "E_UNKNOWN_FIELD", path: path))
         }
         if jsonInt(obj["ts"]) == nil {
@@ -415,6 +496,43 @@ enum BatchValidator {
         }
     }
 
+    /// The reserved `app.*` namespace (#177): only the four documented automatic lifecycle
+    /// events on `type: "event"` are accepted; any other app.* name, any documented name on
+    /// any other event type, and any documented name with extra/invalid params reject with
+    /// `E_RESERVED_NAME`. One error per offending event.
+    static func validateAppEventNamespace(events: [JSONValue], errors: inout [BatchIssue]) {
+        for (index, raw) in events.enumerated() {
+            guard case let .object(obj) = raw, case .string(let name) = obj["name"] else { continue }
+            guard name.hasPrefix(appNamespacePrefix) else { continue }
+            let prefix = "events.\(index)"
+            guard let spec = appEventSpec(name) else {
+                errors.append(BatchIssue(code: "E_RESERVED_NAME", path: "\(prefix).name"))
+                continue
+            }
+            if let type = obj["type"], case .string(let typeText) = type, typeText != "event" {
+                errors.append(BatchIssue(code: "E_RESERVED_NAME", path: "\(prefix).name"))
+                continue
+            }
+            let params: [String: JSONValue]
+            if case .object(let values) = obj["params"] { params = values } else { params = [:] }
+            if let required = spec.requiredParam {
+                if params.keys.contains(where: { $0 != required }) {
+                    errors.append(BatchIssue(code: "E_RESERVED_NAME", path: "\(prefix).name"))
+                    continue
+                }
+                if case .string(let value) = params[required], spec.isValidValue(value) {
+                    continue
+                }
+                errors.append(BatchIssue(code: "E_RESERVED_NAME", path: "\(prefix).name"))
+                continue
+            }
+            if !params.isEmpty {
+                errors.append(BatchIssue(code: "E_RESERVED_NAME", path: "\(prefix).name"))
+                continue
+            }
+        }
+    }
+
     /// Semantic per-mode rules (privacy spec §4).
     private static func validateModeSemantics(events: [JSONValue], privacyMode: String, errors: inout [BatchIssue]) {
         for (index, raw) in events.enumerated() {
@@ -439,7 +557,24 @@ enum BatchValidator {
         }
     }
 
-    // MARK: - Helpers
+    private static func appEventSpec(_ name: String) -> (requiredParam: String?, isValidValue: (String) -> Bool)? {
+        switch name {
+        case "app.launch":
+            return ("launch", { $0 == "cold" || $0 == "warm" })
+        case "app.update":
+            return ("fromVersion", { matches(versionBucketRegex, $0) })
+        case "app.foreground", "app.firstLaunchOfVersion":
+            return (nil, { _ in true })
+        default:
+            return nil
+        }
+    }
+
+    static func timestamp(_ date: Date) -> Int64? {
+        guard let seconds = Int64(exactly: date.timeIntervalSince1970.rounded(.down)),
+              (0...maxSafeInteger).contains(seconds) else { return nil }
+        return seconds
+    }
 
     private static func jsonInt(_ value: JSONValue?) -> Int64? {
         switch value {
@@ -457,20 +592,21 @@ enum BatchValidator {
 }
 
 extension BatchValidator {
-    /// Validates a single, already-constructed event before it is buffered.
-    /// Returns the stable error code of the first failure, or `nil`.
+    /// Validates a single, already-constructed custom event before it is buffered.
+    /// Reserved `app.*` names are rejected here too — no custom event may use them (#177).
+    /// Applies mode-independent rules. The pipeline checks timestamp precision once
+    /// it has the ordered configuration and consent state.
     static func eventValidationCode(
         type: EventType,
         name: String,
         ts: Int64,
         params: [String: ParamValue]?,
         value: Double?,
-        unit: String?,
-        privacyMode: PrivacyMode
+        unit: String?
     ) -> String? {
+        if name.hasPrefix(appNamespacePrefix) { return "E_RESERVED_NAME" }
         guard matches(nameRegex, name) else { return "E_NAME_GRAMMAR" }
         guard (0...maxSafeInteger).contains(ts) else { return "E_TS_PRECISION" }
-        if privacyMode == .zeroId && ts % 60 != 0 { return "E_TS_PRECISION" }
 
         if type == .value {
             guard let value = value, value.isFinite else { return "E_VALUE_REQUIRED" }
@@ -497,5 +633,24 @@ extension BatchValidator {
             }
         }
         return nil
+    }
+
+    /// Validates a single, already-constructed `info` event before it is buffered (#176).
+    /// Returns the stable error code of the first failure, or `nil`.
+    static func infoValidationCode(
+        name: String,
+        value: InfoValue,
+        ts: Int64
+    ) -> String? {
+        if name.hasPrefix(appNamespacePrefix) { return "E_RESERVED_NAME" }
+        guard matches(nameRegex, name) else { return "E_NAME_GRAMMAR" }
+        guard (0...maxSafeInteger).contains(ts) else { return "E_TS_PRECISION" }
+        switch value {
+        case .boolean:
+            return nil
+        case .token(let token):
+            if matches(infoValueRegex, token) { return nil }
+            return "E_INFO_VALUE"
+        }
     }
 }

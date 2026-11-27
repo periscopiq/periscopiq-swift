@@ -76,8 +76,16 @@
                 "const": "view"
               },
               "name": {
-                "type": "string",
-                "pattern": "^[a-z][a-z0-9_.]{0,63}$"
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^[a-z][a-z0-9_.]{0,63}$"
+                  },
+                  {
+                    "type": "string",
+                    "pattern": "^app\\.[a-z][a-zA-Za-z0-9_.]{0,63}$"
+                  }
+                ]
               },
               "ts": {
                 "type": "integer",
@@ -127,8 +135,16 @@
                 "const": "feature"
               },
               "name": {
-                "type": "string",
-                "pattern": "^[a-z][a-z0-9_.]{0,63}$"
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^[a-z][a-z0-9_.]{0,63}$"
+                  },
+                  {
+                    "type": "string",
+                    "pattern": "^app\\.[a-z][a-zA-Za-z0-9_.]{0,63}$"
+                  }
+                ]
               },
               "ts": {
                 "type": "integer",
@@ -178,8 +194,16 @@
                 "const": "event"
               },
               "name": {
-                "type": "string",
-                "pattern": "^[a-z][a-z0-9_.]{0,63}$"
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^[a-z][a-z0-9_.]{0,63}$"
+                  },
+                  {
+                    "type": "string",
+                    "pattern": "^app\\.[a-z][a-zA-Za-z0-9_.]{0,63}$"
+                  }
+                ]
               },
               "ts": {
                 "type": "integer",
@@ -229,8 +253,16 @@
                 "const": "value"
               },
               "name": {
-                "type": "string",
-                "pattern": "^[a-z][a-z0-9_.]{0,63}$"
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^[a-z][a-z0-9_.]{0,63}$"
+                  },
+                  {
+                    "type": "string",
+                    "pattern": "^app\\.[a-z][a-zA-Za-z0-9_.]{0,63}$"
+                  }
+                ]
               },
               "ts": {
                 "type": "integer",
@@ -313,6 +345,49 @@
               }
             },
             "required": ["type", "ts", "durationBucket", "viewsBucket"],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "info"
+              },
+              "name": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^[a-z][a-z0-9_.]{0,63}$"
+                  },
+                  {
+                    "type": "string",
+                    "pattern": "^app\\.[a-z][a-zA-Za-z0-9_.]{0,63}$"
+                  }
+                ]
+              },
+              "value": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "string",
+                    "pattern": "^[a-z0-9][a-z0-9_.-]{0,31}$"
+                  }
+                ]
+              },
+              "ts": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "cohortHash": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              }
+            },
+            "required": ["type", "name", "value", "ts"],
             "additionalProperties": false
           }
         ]

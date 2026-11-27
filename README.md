@@ -33,6 +33,8 @@ PeriscopIQ.configure(
 PeriscopIQ.view("home")
 PeriscopIQ.feature("search")
 PeriscopIQ.event("checkout.completed")
+PeriscopIQ.info("theme", "dark")
+PeriscopIQ.info("onboarding_completed", true)
 
 var measurement = ValueOptions()
 measurement.unit = "ms"
@@ -44,34 +46,55 @@ Tracking calls are synchronous and safe from any thread. Calls made before confi
 
 The SDK flushes at 25 events, every 30 seconds, and when it receives an Apple app-background notification. On macOS it flushes when the app resigns active status. UIKit hosts request a background task assertion. The background flush has a 10-second deadline and drops outstanding data on expiration. Call `await PeriscopIQ.flush()` to wait until current events are acknowledged or dropped. The queue holds up to 10 unsent batches and drops the oldest under pressure. Transient failures receive up to five attempts, and a 429 pauses all delivery for the server’s `Retry-After` window or the full backoff delay.
 
-## Sessions
+## Sessions and configuration counts
 
-By default the SDK emits a `session` event at the end of each volatile in-memory session — one per foreground period, ended by a 5-minute inactivity timeout, background notification, or explicit session end. Session state lives only in memory; it is never persisted or logged. Set `options.sessionsEnabled = false` to disable session delivery (useful while the host app is pending ingest support for session events).
+The SDK starts a session when the app reaches the foreground. Custom tracking can start a session at launch or after inactivity. A foreground transition ends an existing session. Backgrounding and five minutes without a `view`, `feature`, `event`, or `value` call also end it. A normal session end queues one `session` event with duration and view-count buckets and up to 20 distinct feature names. A crash or force quit loses the in-memory state. An explicit flush leaves the current session open. To disable session summaries, set `options.sessionsEnabled = false`.
 
-## Environment detection
+Use `info` for configuration values such as a theme or a feature flag. The first valid value for each name wins for the session, even across flushes. Use a Boolean or a predefined token matching `^[a-z0-9][a-z0-9_.-]{0,31}$`. Invalid values are dropped with `E_INFO_VALUE` in debug diagnostics. Info calls leave the inactivity timer of an existing session alone.
 
-The `environment` option selects the wire-schema environment tag (`production` / `testflight` / `debug`). When it is `nil` (the default) the SDK detects it:
+## Automatic lifecycle events
 
-- **DEBUG builds** — `.debug`
-- **Release builds on Apple platforms** — `.testflight` when `Bundle.main.appStoreReceiptURL` ends in `sandboxReceipt`, otherwise `.production`
-- **Linux** — `.production` (Linux builds never detect environments; they always send the configured tag)
+| Event | Default | When it runs |
+| --- | --- | --- |
+| `app.launch` | On | `cold` at startup and `warm` on each return after an observed background transition |
+| `app.foreground` | On | When the app reaches the foreground, including a fresh startup |
+| `app.firstLaunchOfVersion` | Off | First observed launch of the current version |
+| `app.update` | Off | A launch with a different last-seen version, with the previous `major.minor` as `fromVersion` |
 
-The environment is never inferred from device or network signals. DEBUG builds send tagged `debug` traffic by default; pass `options.debug = true` to suppress sending entirely (events are captured in memory and surfaced via debug logging only, with no network call). A run inside an XCTest/Swift Testing harness or a SwiftUI preview is suppressed by default on Apple platforms. The environment tag is never re-inferred between launches — it is resolved once, at configure time.
+Set the corresponding flag in `options.automaticEvents` to enable or disable an event. The `app.*` namespace is reserved for the SDK. On Apple platforms the SDK uses app lifecycle notifications, with an active-state check for apps that configure after activation. On macOS, app activation and deactivation form the lifecycle boundaries. A new process starts cold when the SDK has no prior lifecycle observation.
 
-## Debug and opt-out
+Version events require either consented Cohort storage or a host-owned `VersionStore`. Enable one or both flags to use the store. The store holds the last seen full version so patch updates can be recognized. Only the coarse previous version leaves the store as an event parameter. Zero-ID hosts that supply a store control its persistence.
 
-Debug builds and test runs can be suppressed without network access. `options.debug = true` captures events in memory and surfaces them via debug logging only. `options.debugLogging` (`nil` by default) enables or disables fixed diagnostic lines — on in DEBUG builds, off in release builds. Diagnostics never include the ingest key, request bodies, payloads or parameter values.
+## Environment, debug, and opt-out
 
-`PeriscopIQ.optOut()` stops sending and discards buffered events for the current process. When an `OptOutStore` is installed via `options.optOutStore`, the preference is persisted through that host-owned hook at launch (loaded in `configure`) and on every `optOut`/`optIn` transition. Without a store, the choice is process-scoped only — reapply it at launch. `PeriscopIQ.optIn()` resumes sending. The host is responsible for persisting the choice (and for consent); the SDK itself never stores anything.
+The explicit `options.environment` selects `.production`, `.testflight`, or `.debug`. If omitted, DEBUG builds use `.debug`. Apple release builds with a sandbox App Store receipt use `.testflight`, and other release builds use `.production`.
+
+A `.debug` environment, `options.debug = true`, a test harness, or a SwiftUI preview captures events in memory with network delivery disabled. Version state is left alone during capture-only runs. `options.debugLogging` controls fixed diagnostics and defaults to on in DEBUG builds. Diagnostics omit the ingest key, payloads, and parameter values.
+
+`PeriscopIQ.optOut()` stops delivery and discards queued events. `PeriscopIQ.optIn()` resumes it. The choice applies to the current process by default. The host can supply `options.optOutStore` to load and save its own opt-out preference.
 
 ## Privacy modes
 
-- **Zero-ID** is the default. The SDK keeps events and opt-out state in memory, rounds generated timestamps down to whole minutes, and rejects explicit timestamps that fall between minutes. It never writes events or preferences to disk, UserDefaults, or Keychain; the bundled `PrivacyInfo.xcprivacy` declares no tracking, no tracking domains, and no collected data types; the source check `scripts/check-zero-id-apis.sh` forbids UserDefaults/FileManager/Keychain/identifier and required-reason APIs in `Sources/`; and the Apple-only storage-monitor tests snapshot UserDefaults plus Library/Caches/tmp before/after a full SDK lifecycle. The context contains only platform, OS major version, device class, app version, and locale. The SDK drops events when required context is unavailable.
-- **Cohort** requires server approval and is reserved for issue #117. This version rejects Cohort configuration. See [docs/privacy-manifest.md](docs/privacy-manifest.md) for the on-device install-value guidance and the consent caveat before enabling Cohort mode.
+**Zero-ID** is the default. The SDK writes nothing to disk, UserDefaults, or Keychain. It rounds generated timestamps down to whole minutes and drops explicit timestamps between minutes. The only context fields are platform, OS major version, device class, app version, and locale. Delivery requires valid context. The Linux core builds and tests with injected context, lifecycle signals, and transport.
 
-Call `PeriscopIQ.optOut()` to cancel delivery and discard buffered events for the current process. The Zero-ID no-write requirement takes precedence over the cross-SDK preference-persistence requirement: any persistence of the opt-out preference is the host app's choice, not the SDK's.
+**Cohort** requires server approval. When a consented event first needs delivery, the SDK creates an app-scoped install value in Apple’s device-local Keychain and derives a SHA-256 hash using the app ID. The install value stays on the device. The app developer decides whether to disable consent gating with legal guidance.
 
-See [docs/privacy-manifest.md](docs/privacy-manifest.md) for the privacy manifest details and the manual owner step (Xcode Privacy Report).
+```swift
+var options = Options()
+options.privacyMode = .cohort
+PeriscopIQ.configure(
+    appID: "app_REPLACE_WITH_APP_ID",
+    ingestKey: "REPLACE_WITH_INGEST_KEY",
+    options: options
+)
+
+// Apply the current user's choice after configuration.
+PeriscopIQ.setCohortConsent(granted: true)
+```
+
+The gate defaults to on and the host reapplies consent each launch. With no grant, the SDK captures in memory with Zero-ID timestamp precision and no Cohort fields. Delivery is paused because ingest requires the approved mode and a hash on Cohort requests. A grant enables subsequent delivery. Withdrawal cancels pending delivery and deletes the SDK-managed install value and optional version state. `resetCohortIdentifier()` drops queued events and replaces the install value while consent is active. Server-side salt rotation limits retention analysis to a single salt period.
+
+Events and session state are volatile in both modes. See the privacy-manifest guidance for the app’s disclosures and the Xcode Privacy Report check. [Privacy manifest guidance](docs/privacy-manifest.md)
 
 ## Verify locally
 

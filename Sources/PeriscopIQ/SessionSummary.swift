@@ -14,8 +14,7 @@ struct SessionSummary: Sendable {
     }
 
     func event(endingAt end: Date) -> WireEvent? {
-        guard let minute = Int64(exactly: (end.timeIntervalSince1970 / 60).rounded(.down)),
-              (0...BatchValidator.maxSafeInteger / 60).contains(minute) else { return nil }
+        guard let timestamp = BatchValidator.timestamp(end) else { return nil }
         let duration = end.timeIntervalSince(start)
         let durationBucket = switch duration {
         case ..<10: "lt10s"
@@ -36,7 +35,7 @@ struct SessionSummary: Sendable {
         default: "21+"
         }
         return WireEvent(
-            type: "session", ts: minute * 60, durationBucket: durationBucket,
+            type: "session", ts: timestamp, durationBucket: durationBucket,
             viewsBucket: viewsBucket, features: features.isEmpty ? nil : features
         )
     }

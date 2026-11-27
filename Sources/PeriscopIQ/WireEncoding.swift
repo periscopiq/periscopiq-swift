@@ -18,17 +18,48 @@ struct SDKInfo: Codable, Sendable, Equatable {
 
 struct WireEvent: Encodable, Sendable {
     let type: String
-    let ts: Int64
+    var ts: Int64
     var name: String? = nil
     var params: [String: ParamValue]? = nil
+    /// `value` event — numeric payload.
     var value: Double? = nil
     var unit: String? = nil
     var durationBucket: String? = nil
     var viewsBucket: String? = nil
     var features: [String]? = nil
+    /// `info` event — boolean or short enum token payload (spec §3.1).
+    var infoValue: InfoValue? = nil
     // Wire extension points for server-approved Cohort mode (#117).
     var cohortHash: String? = nil
-    var sessionSeq: Int? = nil
+    var sessionSeq: Int64? = nil
+}
+
+/// Custom encoding: a `value` event encodes a numeric `value`; an `info` event
+/// encodes its boolean/token `value`. Everything else encodes the same as the
+/// synthesized behavior (nil optionals omitted).
+extension WireEvent {
+    enum CodingKeys: String, CodingKey {
+        case type, ts, name, params, value, unit, durationBucket, viewsBucket, features, cohortHash, sessionSeq
+    }
+
+    func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(type, forKey: .type)
+        try container.encode(ts, forKey: .ts)
+        try container.encodeIfPresent(name, forKey: .name)
+        try container.encodeIfPresent(params, forKey: .params)
+        if let infoValue {
+            try container.encode(infoValue, forKey: .value)
+        } else {
+            try container.encodeIfPresent(value, forKey: .value)
+        }
+        try container.encodeIfPresent(unit, forKey: .unit)
+        try container.encodeIfPresent(durationBucket, forKey: .durationBucket)
+        try container.encodeIfPresent(viewsBucket, forKey: .viewsBucket)
+        try container.encodeIfPresent(features, forKey: .features)
+        try container.encodeIfPresent(cohortHash, forKey: .cohortHash)
+        try container.encodeIfPresent(sessionSeq, forKey: .sessionSeq)
+    }
 }
 
 struct BatchEncoder: Sendable {

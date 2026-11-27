@@ -58,20 +58,43 @@ final class Engine: Sendable {
     }
 
     func track(_ type: EventType, _ name: String, ts: Int64?, params: [String: ParamValue]?, value: Double? = nil, unit: String? = nil) {
-        let now = dependencies.now().timeIntervalSince1970
-        let minute = (now / 60).rounded(.down)
-        let timestamp = ts ?? ((0...Double(BatchValidator.maxSafeInteger / 60)).contains(minute)
-            ? Int64(minute) * 60 : -1)
+        let timestamp = ts ?? BatchValidator.timestamp(dependencies.now()) ?? -1
         if let code = BatchValidator.eventValidationCode(
-            type: type, name: name, ts: timestamp, params: params, value: value, unit: unit, privacyMode: .zeroId
+            type: type, name: name, ts: timestamp, params: params, value: value, unit: unit
         ) {
             mailbox.submit(.invalid(code))
             return
         }
         mailbox.submit(.event(WireEvent(
             type: type.wireValue, ts: timestamp, name: name, params: params, value: value, unit: unit
-        )))
+        ), explicitTimestamp: ts != nil))
     }
+
+    /// Records an `info` event (spec §3). The dedup and delivery happen in the pipeline;
+    /// this ingress only computes the wire data and validates the API boundary.
+    func info(_ name: String, _ value: InfoValue, ts: Int64?) {
+        let timestamp = ts ?? BatchValidator.timestamp(dependencies.now()) ?? -1
+        if let code = BatchValidator.infoValidationCode(name: name, value: value, ts: timestamp) {
+            mailbox.submit(.invalid(code))
+            return
+        }
+        let event = WireEvent(type: "info", ts: timestamp, name: name, infoValue: value)
+        mailbox.submit(.info(event, explicitTimestamp: ts != nil))
+    }
+
+    func cohortConsent(granted: Bool) {
+        if granted {
+            mailbox.submit(.grantCohortConsent)
+        } else {
+            mailbox.invalidateCohortDelivery(with: Command.revokeCohortConsent)
+        }
+    }
+
+    func resetCohortIdentifier() {
+        mailbox.invalidateCohortDelivery(with: Command.resetCohortIdentifier)
+    }
+
+    func background() { mailbox.submit(.background) }
 
     func flush(background: Bool = false) async {
         let ticket = FlushTicket()
@@ -100,17 +123,22 @@ private final class FlushTicket: @unchecked Sendable {
 
 private enum Command: Sendable {
     case configure(Config?)
-    case event(WireEvent)
+    case event(WireEvent, explicitTimestamp: Bool)
+    case info(WireEvent, explicitTimestamp: Bool)
     case invalid(String)
     case flush(FlushTicket, CheckedContinuation<Void, Never>, background: Bool)
     case cancelFlush(FlushTicket)
     case foreground
+    case background
     case optOut
     case optIn(Int)
+    case grantCohortConsent
+    case revokeCohortConsent(Int)
+    case resetCohortIdentifier(Int)
 
     var isTracking: Bool {
         switch self {
-        case .event, .invalid: true
+        case .event, .info, .invalid: true
         default: false
         }
     }
@@ -125,6 +153,7 @@ private final class Mailbox: @unchecked Sendable {
     private var trackingCount = 0
     private var revision = 0
     private var sendingAllowed = true
+    private var cohortRevision = 0
 
     init() {
         (signals, signal) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
@@ -173,7 +202,19 @@ private final class Mailbox: @unchecked Sendable {
         }
     }
 
-    var canSend: Bool { lock.withLock { sendingAllowed } }
+    func invalidateCohortDelivery(with command: (Int) -> Command) {
+        lock.withLock {
+            cohortRevision += 1
+            commands.append(command(cohortRevision))
+        }
+        signal.yield()
+    }
+
+    func canSend(cohortRevision: Int?) -> Bool {
+        lock.withLock {
+            sendingAllowed && (cohortRevision == nil || cohortRevision == self.cohortRevision)
+        }
+    }
     func finish() { signal.finish() }
 }
 
@@ -217,18 +258,40 @@ private actor Pipeline {
     private var debugEvents: [WireEvent] = []
     private var session: SessionSummary?
     private var inactivityTask: Task<Void, Never>?
+    private var context: ContextInfo?
+    private var consentGranted = false
+    private var cohortHash: String?
+    private var cohortRevision = 0
+    private var requiresCohortDeletion = false
+    private var requiresVersionDeletion = false
+    private var sessionSeq: Int64 = 0
+    private var infoEmittedNames: Set<String> = []
+    private var isForeground = false
+    private var hasBackgrounded = false
+    private var checkedLaunchVersion = false
 
     init(dependencies: Engine.Dependencies, mailbox: Mailbox) {
         self.dependencies = dependencies
         self.mailbox = mailbox
     }
 
+    private func securedStore() -> (any SecuredSeam)? {
+        if let seam = dependencies.seams?.secured { return seam }
+        #if canImport(Security)
+        return CohortStorage()
+        #else
+        return nil
+        #endif
+    }
+
+    private var configuredForCohort: Bool { config?.options.privacyMode == .cohort }
+
     private var probe: any EnvironmentProbe {
         dependencies.environmentProbe ?? DefaultEnvironmentProbe()
     }
 
     private var captureOnly: Bool {
-        probe.testHarness() || probe.isPreview() || config?.options.debug == true
+        probe.testHarness() || probe.isPreview() || config?.options.debug == true || config?.options.environment == .debug
     }
 
     private var sessionsEnabled: Bool {
@@ -255,8 +318,10 @@ private actor Pipeline {
         switch command {
         case .configure(let config):
             await configure(config)
-        case .event(let event):
-            track(event)
+        case .event(let event, let explicitTimestamp):
+            if canTrack(event, explicitTimestamp: explicitTimestamp) { track(event) }
+        case .info(let event, let explicitTimestamp):
+            if canTrack(event, explicitTimestamp: explicitTimestamp) { trackInfo(event) }
         case .invalid(let code):
             if config == nil {
                 log("Event dropped before configuration.")
@@ -269,7 +334,6 @@ private actor Pipeline {
                 continuation.resume()
                 return
             }
-            if background { endSession() }
             let deadline = background ? Task { [weak self, sleep = dependencies.sleep] in
                 do { try await sleep(10, .background) } catch { return }
                 await self?.cancelFlush(ticket)
@@ -279,8 +343,21 @@ private actor Pipeline {
         case .cancelFlush(let ticket):
             cancelFlush(ticket)
         case .foreground:
+            guard config != nil, !isForeground else { return }
+            isForeground = true
             endSession()
-            if sessionsEnabled, config != nil, !optedOut, !stopped { startSession() }
+            guard !optedOut, !stopped else { return }
+            startSession()
+            let automaticEvents = config?.options.automaticEvents
+            if hasBackgrounded, automaticEvents?.launch == true {
+                emitAppEvent("app.launch", params: ["launch": .string("warm")])
+            }
+            if automaticEvents?.foreground == true { emitAppEvent("app.foreground") }
+        case .background:
+            guard config != nil else { return }
+            isForeground = false
+            hasBackgrounded = true
+            endSession()
         case .optOut:
             optedOut = true
             discard()
@@ -290,6 +367,18 @@ private actor Pipeline {
             config?.options.optOutStore?.save(false)
             mailbox.allowSending(at: revision)
             sendNext()
+        case .grantCohortConsent:
+            guard configuredForCohort, !consentGranted else { return }
+            discard()
+            consentGranted = true
+            if isForeground, !optedOut, !stopped { startSession() }
+            checkLaunchVersion()
+        case .revokeCohortConsent(let revision):
+            cohortRevision = revision
+            revokeCohortConsent()
+        case .resetCohortIdentifier(let revision):
+            cohortRevision = revision
+            resetCohortIdentifier()
         }
     }
 
@@ -306,58 +395,217 @@ private actor Pipeline {
             optedOut = true
             discard()
         }
-        if captureOnly {
-            self.config = config
-            return
-        }
-        guard let context = await dependencies.context(),
-              let encoder = try? BatchEncoder(
-                appID: config.appID, environment: config.options.environment!,
-                privacyMode: config.options.privacyMode, context: context
-              )
-        else {
-            log("Configuration rejected.")
-            return
-        }
         self.config = config
-        self.encoder = encoder
-        batchSize = config.options.batchSize
-        let interval = TimeInterval(config.options.flushIntervalSeconds)
-        intervalTask = Task { [weak self, sleep = dependencies.sleep] in
-            while !Task.isCancelled {
-                do { try await sleep(interval, .interval) } catch { return }
-                await self?.flushReadyBatches()
+        consentGranted = !config.options.cohortConsentGated
+        context = await dependencies.context()
+        if !captureOnly {
+            guard let context,
+                  let encoder = try? BatchEncoder(
+                    appID: config.appID, environment: config.options.environment!,
+                    privacyMode: config.options.privacyMode, context: context
+                  )
+            else {
+                self.config = nil
+                log("Configuration rejected.")
+                return
+            }
+            self.encoder = encoder
+            batchSize = config.options.batchSize
+            let interval = TimeInterval(config.options.flushIntervalSeconds)
+            intervalTask = Task { [weak self, sleep = dependencies.sleep] in
+                while !Task.isCancelled {
+                    do { try await sleep(interval, .interval) } catch { return }
+                    await self?.flushReadyBatches()
+                }
+            }
+        }
+        if config.options.automaticEvents.launch {
+            emitAppEvent("app.launch", params: ["launch": .string("cold")])
+        }
+        checkLaunchVersion()
+    }
+
+    private func canTrack(_ event: WireEvent, explicitTimestamp: Bool) -> Bool {
+        guard config != nil else {
+            log("Event dropped before configuration.")
+            return false
+        }
+        guard !optedOut, !stopped else { return false }
+        if explicitTimestamp, (!configuredForCohort || !consentGranted), event.ts % 60 != 0 {
+            log("Event dropped (E_TS_PRECISION).")
+            return false
+        }
+        return true
+    }
+
+    private func track(_ event: WireEvent) {
+        if isForeground || !hasBackgrounded {
+            if session == nil { startSession() } else { resetInactivityTimer() }
+            if sessionsEnabled { session?.record(event) }
+        }
+        capture(event, sequence: session != nil)
+    }
+
+    private func trackInfo(_ event: WireEvent) {
+        guard let name = event.name, isForeground || !hasBackgrounded else { return }
+        // Info can be the first event in a session, but only custom tracking calls
+        // count as activity that extends a running session.
+        if session == nil { startSession() }
+        guard !infoEmittedNames.contains(name) else { return }
+        if capture(event) {
+            infoEmittedNames.insert(name)
+        }
+    }
+
+    // MARK: - Cohort mode
+
+    private func resolveCohortHash() -> String? {
+        if let cohortHash { return cohortHash }
+        guard let appID = config?.appID, let store = securedStore() else {
+            log("Cohort storage unavailable.")
+            return nil
+        }
+        if requiresCohortDeletion {
+            guard deleteCohortIdentity(from: store, appID: appID) else { return nil }
+        }
+
+        let key = Cohort.seedKey(appID: appID)
+        let seed: String
+        do {
+            if let bytes = try store.data(forKey: key), let stored = String(data: bytes, encoding: .utf8),
+               Cohort.isInstallValue(stored) {
+                seed = stored
+            } else {
+                seed = Cohort.generateInstallValue()
+                try store.storeData(Data(seed.utf8), forKey: key)
+            }
+        } catch {
+            log("Cohort storage unavailable.")
+            return nil
+        }
+        let hash = Cohort.cohortHash(installValue: seed, appID: appID)
+        cohortHash = hash
+        return hash
+    }
+
+    private func revokeCohortConsent() {
+        guard configuredForCohort, let appID = config?.appID else { return }
+        consentGranted = false
+        cohortHash = nil
+        discard()
+        if let store = securedStore() {
+            _ = deleteCohortIdentity(from: store, appID: appID)
+            do {
+                try store.deleteData(forKey: Cohort.versionKey(appID: appID))
+                requiresVersionDeletion = false
+            } catch {
+                requiresVersionDeletion = true
+                log("Cohort version storage deletion failed.")
             }
         }
     }
 
-    private func track(_ event: WireEvent) {
-        guard config != nil else {
-            log("Event dropped before configuration.")
-            return
+    private func resetCohortIdentifier() {
+        guard configuredForCohort, consentGranted, let appID = config?.appID else { return }
+        cohortHash = nil
+        discard()
+        if let store = securedStore(), deleteCohortIdentity(from: store, appID: appID),
+           !captureOnly, !optedOut, !stopped {
+            _ = resolveCohortHash()
         }
-        guard !optedOut, !stopped else { return }
-        if sessionsEnabled {
-            if session == nil { startSession() } else { resetInactivityTimer() }
-            session?.record(event)
-        }
-        capture(event)
     }
 
-    private func capture(_ event: WireEvent) {
+    private func deleteCohortIdentity(from store: any SecuredSeam, appID: String) -> Bool {
+        do {
+            try store.deleteData(forKey: Cohort.seedKey(appID: appID))
+            requiresCohortDeletion = false
+        } catch {
+            requiresCohortDeletion = true
+            log("Cohort install value deletion failed.")
+        }
+        return !requiresCohortDeletion
+    }
+
+    // MARK: - Automatic lifecycle events
+
+    private func checkLaunchVersion() {
+        guard let config, let version = context?.appVersion, !checkedLaunchVersion, !optedOut, !stopped,
+              config.options.automaticEvents.firstLaunchOfVersion || config.options.automaticEvents.update,
+              !configuredForCohort || consentGranted
+        else { return }
+
+        let previous: String?
+        if let host = config.options.versionStore {
+            previous = host.lastSeenVersion()
+            if !captureOnly, previous != version { host.saveLastSeenVersion(version) }
+        } else if configuredForCohort, !captureOnly, let store = securedStore() {
+            guard mailbox.canSend(cohortRevision: cohortRevision) else { return }
+            let key = Cohort.versionKey(appID: config.appID)
+            do {
+                if requiresVersionDeletion {
+                    try store.deleteData(forKey: key)
+                    requiresVersionDeletion = false
+                }
+                previous = try store.data(forKey: key).flatMap { String(data: $0, encoding: .utf8) }
+                if previous != version {
+                    let flags = config.options.automaticEvents
+                    let willEmitUpdate = flags.update && previous.flatMap(Cohort.majorMinor) != nil
+                    if flags.firstLaunchOfVersion || willEmitUpdate {
+                        guard resolveCohortHash() != nil else { return }
+                    }
+                    try store.storeData(Data(version.utf8), forKey: key)
+                }
+            } catch {
+                log("Cohort version storage unavailable.")
+                return
+            }
+        } else {
+            return
+        }
+
+        checkedLaunchVersion = true
+        guard previous != version else { return }
+        if config.options.automaticEvents.firstLaunchOfVersion {
+            emitAppEvent("app.firstLaunchOfVersion")
+        }
+        if config.options.automaticEvents.update, let previous, let bucket = Cohort.majorMinor(previous) {
+            emitAppEvent("app.update", params: ["fromVersion": .string(bucket)])
+        }
+    }
+
+    private func emitAppEvent(_ name: String, params: [String: ParamValue]? = nil) {
+        guard let ts = BatchValidator.timestamp(dependencies.now()) else { return }
+        capture(WireEvent(type: "event", ts: ts, name: name, params: params))
+    }
+
+    /// Buffers an event for sending. Returns whether the event was buffered or captured.
+    @discardableResult
+    private func capture(_ event: WireEvent, sequence: Bool = false) -> Bool {
         // Nothing may be buffered or sent while opted out or stopped.
-        guard !optedOut, !stopped else { return }
-        if captureOnly {
+        guard !optedOut, !stopped else { return false }
+        var event = event
+        if captureOnly || !configuredForCohort || !consentGranted {
+            event.ts -= event.ts % 60
+        }
+        if captureOnly || (configuredForCohort && !consentGranted) {
             if debugEvents.count == 100 { debugEvents.removeFirst() }
             debugEvents.append(event)
             log("Event captured locally.")
-            return
+            return true
+        }
+        if configuredForCohort {
+            guard mailbox.canSend(cohortRevision: cohortRevision), let hash = resolveCohortHash() else { return false }
+            event.cohortHash = hash
+            if sequence, sessionSeq < BatchValidator.maxSafeInteger {
+                sessionSeq += 1
+                event.sessionSeq = sessionSeq
+            }
         }
         guard let encoder, let data = try? eventEncoder.encode(event),
               data.count + encoder.overhead <= BatchValidator.maxBatchBytes
         else {
             log("Event exceeds the batch byte limit.")
-            return
+            return false
         }
 
         if let tail = pending.last, !tail.ready {
@@ -365,7 +613,7 @@ private actor Pipeline {
                 pending[pending.count - 1].append(data)
                 pending[pending.count - 1].ready = tail.events.count + 1 >= batchSize
                 sendNext()
-                return
+                return true
             }
             pending[pending.count - 1].ready = true
         }
@@ -377,6 +625,7 @@ private actor Pipeline {
         pending.append(batch)
         enforceQueueLimit()
         sendNext()
+        return true
     }
 
     private func enforceQueueLimit() {
@@ -393,7 +642,8 @@ private actor Pipeline {
 
     private func sendNext() {
         finishWaiters()
-        guard !paused, !optedOut, !stopped, sending == nil, mailbox.canSend,
+        let revision = configuredForCohort ? cohortRevision : nil
+        guard !paused, !optedOut, !stopped, sending == nil, mailbox.canSend(cohortRevision: revision),
               let config, let encoder, pending.first?.ready == true
         else { return }
 
@@ -409,7 +659,7 @@ private actor Pipeline {
             let response: TransportResponse?
             do {
                 try Task.checkCancellation()
-                guard mailbox.canSend else { return }
+                guard mailbox.canSend(cohortRevision: revision) else { return }
                 response = try await transport.send(request)
             } catch {
                 response = nil
@@ -526,6 +776,7 @@ private actor Pipeline {
         debugEvents.removeAll()
         inactivityTask?.cancel()
         session = nil
+        infoEmittedNames.removeAll()
         finishWaiters()
         // Preserve a server-imposed pause even if its batch was discarded.
     }
@@ -537,6 +788,7 @@ private actor Pipeline {
     }
 
     private func startSession() {
+        sessionSeq = 0
         session = SessionSummary(start: dependencies.now())
         resetInactivityTimer()
     }
@@ -556,9 +808,12 @@ private actor Pipeline {
 
     private func endSession() {
         inactivityTask?.cancel()
-        if let summary = session {
-            session = nil
-            if let event = summary.event(endingAt: dependencies.now()) { capture(event) }
+        infoEmittedNames.removeAll()
+        let summary = session
+        session = nil
+        sessionSeq = 0
+        if sessionsEnabled, let event = summary?.event(endingAt: dependencies.now()) {
+            capture(event)
         }
     }
 }

@@ -30,6 +30,11 @@ struct EnvironmentTests {
         test.track("environment_probe")
         await test.engine.flush()
         let requests = await test.transport.requests
+        if expected == "debug" {
+            #expect(requests.isEmpty)
+            #expect(test.diagnostics.all == ["Event captured locally."])
+            return
+        }
         try #require(requests.count == 1)
         let envelope = try JSONDecoder().decode([String: JSONValue].self, from: requests[0].body)
         #expect(envelope["env"] == .string(expected))

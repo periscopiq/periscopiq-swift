@@ -17,7 +17,7 @@ struct WireTests {
         let fixtures = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
             .filter { $0.pathExtension == "json" && !$0.lastPathComponent.hasSuffix(".expected.json") }
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
-        #expect(fixtures.count == 28)
+        #expect(fixtures.count == 35)
         for fixture in fixtures {
             let raw = try String(contentsOf: fixture, encoding: .utf8)
             let expected = try JSONDecoder().decode(
@@ -59,6 +59,45 @@ struct WireTests {
         try Self.expectFixture(encoder.encode(events.map { try JSONEncoder().encode($0) }), named: "cohort-basic")
     }
 
+    @Test func sharedInfoFixtureIsProducedByTracking() async throws {
+        let test = TestEngine(now: { Date(timeIntervalSince1970: 1_764_145_219) })
+        test.engine.info("theme", .token("dark"), ts: nil)
+        test.engine.info("onboarding_completed", .boolean(true), ts: nil)
+        await test.engine.flush()
+        let requests = await test.transport.requests
+        try #require(requests.count == 1)
+        try Self.expectFixture(requests[0].body, named: "info-basic", normalizeSDK: true)
+    }
+
+    @Test func sharedZeroIDLifecycleFixtureIsProducedByForegrounding() async throws {
+        let test = TestEngine(sessionsEnabled: false, automaticEvents: AutomaticEvents(),
+                              now: { Date(timeIntervalSince1970: 1_764_145_200) })
+        test.engine.foreground()
+        test.engine.background()
+        await test.engine.flush(background: true)
+        test.engine.foreground()
+        await test.engine.flush()
+
+        let requests = await test.transport.requests
+        try #require(requests.count == 2)
+        try Self.expectFixture(requests[1].body, named: "app-lifecycle-zero-id", normalizeSDK: true)
+    }
+
+    @Test func encoderCanRepresentTheCohortLifecycleFixture() throws {
+        let events = [
+            WireEvent(type: "event", ts: 1_764_145_200, name: "app.firstLaunchOfVersion",
+                      cohortHash: String(repeating: "0", count: 64)),
+            WireEvent(type: "event", ts: 1_764_145_200, name: "app.update", params: ["fromVersion": .string("2.3")],
+                      cohortHash: String(repeating: "f", count: 64))
+        ]
+        let context = ContextInfo(platform: "web", osMajor: 14, deviceClass: "desktop", appVersion: "2.4.0", locale: "en-US")
+        let encoder = try BatchEncoder(
+            appID: TestEngine.appID, environment: .production, privacyMode: .cohort,
+            context: context, sdk: SDKInfo(name: "@periscopiq/web", version: "0.1.0")
+        )
+        try Self.expectFixture(encoder.encode(events.map { try JSONEncoder().encode($0) }), named: "app-lifecycle-cohort")
+    }
+
     @Test func sessionLifecycleLocallyProducesTheSharedSessionFixture() async throws {
         let end = Date(timeIntervalSince1970: 1_764_145_219)
         let clock = TestDate(end.addingTimeInterval(-15))
@@ -71,7 +110,9 @@ struct WireTests {
         // Track and flush the inputs so the worker observes the start time.
         await test.engine.flush()
         clock.set(end)
+        test.engine.background()
         await test.engine.flush(background: true)
+        test.engine.background()
         await test.engine.flush(background: true)
         let requests = await test.transport.requests
         try #require(requests.count == 2)
@@ -94,6 +135,22 @@ struct WireTests {
         #expect(session.ts == 1_764_147_000)
     }
 
+    @Test(arguments: [
+        (0.0, 0, "lt10s", "0"), (9.99, 1, "lt10s", "1"), (10.0, 2, "10-30s", "2-3"),
+        (29.99, 3, "10-30s", "2-3"), (30.0, 4, "30s-1m", "4-6"), (59.99, 6, "30s-1m", "4-6"),
+        (60.0, 7, "1-3m", "7-10"), (179.99, 10, "1-3m", "7-10"),
+        (180.0, 11, "3-10m", "11-20"), (599.99, 20, "3-10m", "11-20"),
+        (600.0, 21, "10-30m", "21+"), (1_799.99, 21, "10-30m", "21+"), (1_800.0, 21, "30m+", "21+")
+    ])
+    func sessionBucketBoundaries(duration: TimeInterval, views: Int, durationBucket: String, viewsBucket: String) throws {
+        let start = Date(timeIntervalSince1970: 1_764_145_200)
+        var summary = SessionSummary(start: start)
+        for _ in 0..<views { summary.record(WireEvent(type: "view", ts: 0, name: "home")) }
+        let event = try #require(summary.event(endingAt: start.addingTimeInterval(duration)))
+        #expect(event.durationBucket == durationBucket)
+        #expect(event.viewsBucket == viewsBucket)
+    }
+
     @Test func invalidTypedEventsAndConfigurationAreNeverSent() async throws {
         let test = TestEngine(configure: false)
         var invalid = Options()
@@ -102,11 +159,14 @@ struct WireTests {
         test.track("unconfigured")
         var cohort = Options()
         cohort.privacyMode = .cohort
+        cohort.endpoint = URL(string: "http://127.0.0.1/v1/ingest") // HTTP override — unsafe, config rejected
         test.engine.configure(appID: TestEngine.appID, ingestKey: TestEngine.ingestKey, options: cohort)
         test.track("unconfigured")
         test.engine.configure(appID: TestEngine.appID + "\n", ingestKey: TestEngine.ingestKey, options: Options())
         test.track("unconfigured")
-        test.engine.configure(appID: TestEngine.appID, ingestKey: TestEngine.ingestKey, options: Options())
+        var autoOff = Options()
+        autoOff.automaticEvents = AutomaticEvents(launch: false, foreground: false, firstLaunchOfVersion: false, update: false)
+        test.engine.configure(appID: TestEngine.appID, ingestKey: TestEngine.ingestKey, options: autoOff)
 
         test.track("bad\n")
         test.track("invalid", params: [" spaced": .boolean(true)])

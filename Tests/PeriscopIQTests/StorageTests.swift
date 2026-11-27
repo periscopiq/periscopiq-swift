@@ -5,13 +5,15 @@ import Testing
 @Suite(.timeLimit(.minutes(1)))
 struct StorageTests {
 
-    private func makeLifecycle(sessionsEnabled: Bool = true) -> (test: TestEngine, recorder: RecordingSeam) {
+    private func makeLifecycle(mode: PrivacyMode = .zeroId) -> (test: TestEngine, recorder: RecordingSeam) {
         let recorder = RecordingSeam()
         let seams = PersistenceSeams(defaults: recorder, secured: recorder, files: recorder)
         var options = Options()
-        options.sessionsEnabled = sessionsEnabled
-        options.debugLogging = false // keep tests quiet
-        let test = TestEngine(options: options, seams: seams)
+        options.privacyMode = mode
+        options.debugLogging = false
+        let test = TestEngine(options: options, seams: seams, automaticEvents: AutomaticEvents(
+            firstLaunchOfVersion: true, update: true
+        ))
         return (test, recorder)
     }
 
@@ -20,10 +22,14 @@ struct StorageTests {
 
         // Full lifecycle: tracking → explicit flush → session end → opt-out →
         // opt-in → final flush.
+        test.engine.cohortConsent(granted: true)
+        test.engine.cohortConsent(granted: false)
+        test.engine.resetCohortIdentifier()
         test.engine.foreground()
         test.track("view_a")
         test.track("feature_b")
         await test.engine.flush()
+        test.engine.background()
         await test.engine.flush(background: true) // ends the session
 
         test.engine.optOut()
@@ -39,8 +45,10 @@ struct StorageTests {
         let bodies = requests.compactMap { try? JSONDecoder().decode([String: JSONValue].self, from: $0.body) }
         let eventTypes = bodies.flatMap { $0["events"].flatMap { asArray(of: $0) } ?? [] }
         let names = eventTypes.compactMap { asObject(of: $0)?["name"] }
-        // All delivered events were event-type events named view_a/feature_b
-        // or the trailing session event — nothing else reached the wire.
+        #expect(names.contains(.string("app.launch")))
+        #expect(names.contains(.string("app.foreground")))
+        #expect(!names.contains(.string("app.firstLaunchOfVersion")))
+        #expect(!names.contains(.string("app.update")))
         #expect(names.contains { $0 == .string("view_a") })
         #expect(names.contains { $0 == .string("feature_b") })
         let sessionEvents = eventTypes.filter { asObject(of: $0)?["type"] == .string("session") }
@@ -54,6 +62,18 @@ struct StorageTests {
         }
     }
 
+    @Test func gatedCohortLifecycleUsesNoPersistenceSeam() async {
+        let (test, recorder) = makeLifecycle(mode: .cohort)
+        test.engine.foreground()
+        test.track("before_consent")
+        test.engine.info("theme", .token("dark"), ts: nil)
+        test.engine.resetCohortIdentifier()
+        test.engine.background()
+        await test.engine.flush(background: true)
+        #expect(recorder.allCalls.isEmpty)
+        #expect(await test.transport.requests.isEmpty)
+    }
+
     private func asArray(of value: JSONValue) -> [JSONValue]? {
         if case .array(let events) = value { return events }
         return nil
@@ -64,21 +84,24 @@ struct StorageTests {
         return nil
     }
     #if !os(Linux)
-    @Test func zeroIdWritesNothingToSharedDefaultsOrFilesystem() async throws {
+    @Test(arguments: [PrivacyMode.zeroId, .cohort])
+    func zeroIdAndGatedCohortWriteNothingToSharedDefaultsOrFilesystem(mode: PrivacyMode) async throws {
         let defaultsBefore = snapshotDefaults()
         let before = snapshotTopLevelEntries()
 
-        let (test, _) = makeLifecycle()
+        let (test, recorder) = makeLifecycle(mode: mode)
         test.engine.foreground()
         test.track("view_a")
         test.track("feature_b")
         await test.engine.flush()
+        test.engine.background()
         await test.engine.flush(background: true)
         test.engine.optOut()
         await test.engine.flush()
         test.engine.optIn()
         await test.engine.flush()
 
+        #expect(recorder.allCalls.isEmpty)
         // The shared UserDefaults domain must be unchanged throughout.
         #expect(snapshotDefaults() == defaultsBefore)
 

@@ -136,6 +136,8 @@ struct TestEngine {
         configure: Bool = true, testHarness: Bool = false, sessionsEnabled: Bool = true,
         probe: (any EnvironmentProbe)? = nil, seams: PersistenceSeams? = nil,
         optOutStore: (any OptOutStore)? = nil,
+        automaticEvents: AutomaticEvents? = nil,
+        context: ContextInfo = Self.context,
         now: @escaping @Sendable () -> Date = { Date(timeIntervalSince1970: 1_764_145_273) }
     ) {
         let transport = MockTransport(script)
@@ -148,13 +150,17 @@ struct TestEngine {
         var resolvedOptions = options
         resolvedOptions.batchSize = batchSize
         resolvedOptions.sessionsEnabled = sessionsEnabled
+        // Default to automatic events OFF so the batch-1/2 exact-match tests keep their
+        // original expectations — the lifecycle tests enable them explicitly.
+        resolvedOptions.automaticEvents = automaticEvents ?? AutomaticEvents(launch: false, foreground: false,
+                                                                           firstLaunchOfVersion: false, update: false)
         if optOutStore != nil { resolvedOptions.optOutStore = optOutStore }
 
         var dependencies = Engine.Dependencies()
         dependencies.transport = transport
         dependencies.sleep = { try await timers.sleep($0, $1) }
         dependencies.now = now
-        dependencies.context = { Self.context }
+        dependencies.context = { context }
         dependencies.jitter = { $0 / 2 }
         dependencies.diagnostic = { diagnostics.append($0) }
         dependencies.environmentProbe = probe ?? TestProbe(isTestHarness: testHarness)
@@ -185,6 +191,7 @@ final class RecordingSeam: DefaultsSeam, SecuredSeam, FileSeam, @unchecked Senda
 
     func storeData(_ data: Data, forKey key: String) throws { record("secured.storeData") }
     func data(forKey key: String) -> Data? { record("secured.data"); return nil }
+    func deleteData(forKey key: String) throws { record("secured.deleteData") }
 
     func writeData(_ data: Data, to destination: URL) throws { record("files.writeData") }
     func data(from source: URL) throws -> Data { record("files.data"); return Data() }

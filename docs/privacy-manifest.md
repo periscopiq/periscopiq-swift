@@ -1,81 +1,23 @@
-# Privacy manifest — Zero-ID and Cohort
+# Apple privacy manifest guidance
 
-The Swift SDK ships a bundled `PrivacyInfo.xcprivacy` (see
-[the resource](../Sources/PeriscopIQ/PrivacyInfo.xcprivacy)). This document
-describes what that manifest declares, how to verify it, and what Cohort mode
-would need before the app enables it.
+## Zero-ID
 
-## Zero-ID (default)
+The package ships `PrivacyInfo.xcprivacy` as a SwiftPM resource. It declares no tracking, no tracking domains, no collected data types, and no required-reason API access. The SDK keeps events and session state in memory. If the app supplies an opt-out or version-store hook, the app controls its own persistence and declarations.
 
-The manifest declares:
+For an app that integrates the package, generate Xcode’s Privacy Report from an archive and confirm the SDK manifest is included and the combined report reflects the app’s data collection and APIs.
 
-- `NSPrivacyTracking` — `false`
-- `NSPrivacyTrackingDomains` — empty
-- `NSPrivacyCollectedDataTypes` — empty
-- `NSPrivacyAccessedAPITypes` — empty
+## Cohort
 
-Zero-ID events are sent to the ingest endpoint, but the SDK itself stores
-nothing and reads nothing: no identifiers of any kind, no files, no
-defaults, no secure storage (Keychain-like), no required-reason APIs. The
-repository-level source check (`scripts/check-zero-id-apis.sh`) enforces this
-over `Sources/` in CI.
+Cohort requires server approval for the app. The SDK stores an app-scoped install value in Apple’s device-local data protection Keychain once consent is active and an event needs delivery. The 16 random bytes are encoded as 32 lowercase hex characters. The raw value stays on-device. Each Cohort event carries the lowercase SHA-256 hex digest of the UTF-8 install value followed by the PeriscopIQ app ID. The server re-hashes it with a rotating salt. Retention curves are limited to a single salt window.
 
-The manifest declares the SDK's own posture. The privacy manifest for the
-**app** is the app's responsibility — the SDK ships this file as a package
-resource so the app can merge it into its own bundle and satisfy Apple's
-privacy-lint at build time.
+Opting into automatic version events can also store the last seen app version locally. The SDK uses it to detect patch changes and sends only the previous `major.minor` value in the update parameter. The app can supply its own `VersionStore` instead.
 
-## Manual owner step — Xcode Privacy Report
+Consent gating defaults to on. The app developer determines the consent flow with counsel and reapplies the choice at each launch. Consent and disclosure obligations for on-device storage, including EU and UK rules, remain subject to legal review. Document the install value, Cohort hash, server re-hash, and analytics purposes in the app’s privacy policy.
 
-The Xcode Privacy Report is a human check; it is **not** automated by CI.
-Per release, before App Store submission:
+For a Cohort integration, review the app’s privacy manifest and App Store disclosures with counsel. Cover the transmitted app-scoped hash and analytics data, their purposes and linkage, and any required-reason APIs used by host-owned persistence. Generate a fresh Xcode Privacy Report for that integration and reconcile it with the app’s actual behavior.
 
-1. Open the sample app (with repository access) and confirm the package was
-   added by URL and that the app builds.
-2. Build the app and open the Privacy Report for the build (Xcode's built-in
-   privacy manifest linting reports missing or invalid manifests in the
-   build phase / build log).
-3. Confirm the manifest is detected, that no required-reason API is flagged
-   as undeclared, and that the manifest's tracking and data-type sections
-   match the Zero-ID claims in this document.
-4. Record the verification in the app release notes. Sign off Cohort mode
-   changes against this document before enabling them.
+Expose controls to withdraw Cohort consent and reset the identifier. Withdrawal cancels queues and deletes SDK-managed Cohort data. The host manages deletion for its own version store. Reset rotates the install value for subsequent events. Opt-out stops analytics delivery.
 
-This step is intentionally manual: a correct package-level manifest does not
-guarantee a correct app-level one.
+## Platform verification
 
-## Cohort mode (#117 — not yet enabled)
-
-Cohort mode (`cohort`) is reserved for issue #117 and is **not** accepted by
-the SDK today — configuration with `privacyMode: .cohort` is rejected.
-Before Cohort mode may be enabled for an app, the app must:
-
-- **On-device seed (install value).** The SDK generates a 16-random-byte
-  install value rendered as 32 lowercase hex characters and stores it
-  on-device (via the host's own persistence — Keychain/secure preferences —
-  not the SDK). The install value is never transmitted; the client derives
-  `cohortHash = SHA-256(utf8(installValue + appId))` per the privacy spec
-  §3.1–3.2.
-- **Consent / lawful-basis caveat.** Cohort storage goes beyond what is
-  strictly necessary, so the app's privacy policy must describe the
-  install-value storage and its purpose, and a lawful basis (legitimate
-  interest or consent) must be documented before Cohort mode is enabled
-  (privacy spec §6.4). This is **proposed, pending legal sign-off** — do not
-  enable Cohort mode for an app before counsel approves the privacy
-  metadata for it.
-- **Privacy manifest.** The app's manifest must then declare the collected
-  data type for the install value (and the cohort hash derived from it)
-  with the purposes the app documents, plus any accessed APIs the hosting
-  storage uses. The package's own manifest is unchanged in Zero-ID mode;
-  a Cohort-mode app plan includes a manifest update with counsel's
-  guidance.
-- **Deletion path.** An app-level delete/reset control plus the SDK's
-  `optOut` must be offered (privacy spec §6.4).
-
-## Platform notes
-
-Apple-only behavior (receipt checks, notification-center hooks) lives behind
-`canImport`/`os` guards; the core builds and tests on Linux. On Linux the
-default environment is `.production` (the wire-schema `env` tag comes from
-the explicit `environment` option or the configured default), and preview
-suppression has no effect.
+Device-local Keychain access is specific to Apple. Verify it with the signed app on the platforms you ship. The Linux build exercises storage and lifecycle through injected seams.

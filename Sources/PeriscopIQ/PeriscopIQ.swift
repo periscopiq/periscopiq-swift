@@ -28,11 +28,9 @@ public enum PeriscopIQ {
     ///   - ingestKey: The write-only ingest key for the app and environment.
     ///   - options: Privacy, delivery, environment, and debug settings.
     ///
-    /// When `options.environment` is `nil` (the default), the environment is
-    /// detected — DEBUG builds report `.debug`; release builds on Apple
-    /// platforms read the App Store receipt and report `.testflight` for a
-    /// `sandboxReceipt` bundle or `.production` otherwise; Linux builds
-    /// report `.production`.
+    /// By default, DEBUG builds use capture-only `.debug`. Apple release builds
+    /// use `.testflight` for a sandbox App Store receipt and `.production` otherwise.
+    /// Other release builds default to `.production`.
     ///
     /// Invalid initial configuration leaves the SDK unconfigured and emits
     /// a fixed diagnostic. The first successful configuration is used
@@ -68,6 +66,25 @@ public enum PeriscopIQ {
         Engine.shared.track(.value, name, ts: options?.ts, params: options?.params, value: value, unit: options?.unit)
     }
 
+    /// Records a configuration-state count for a Boolean flag.
+    public static func info(_ name: String, _ value: Bool, options: InfoOptions? = nil) {
+        info(name, .boolean(value), options: options)
+    }
+
+    /// Records a configuration-state count for a predefined enum token.
+    public static func info(_ name: String, _ value: String, options: InfoOptions? = nil) {
+        info(name, .token(value), options: options)
+    }
+
+    /// Records a configuration-state count once per session for this name.
+    ///
+    /// The first valid value wins. Values must be Boolean flags or predefined tokens
+    /// matching `^[a-z0-9][a-z0-9_.-]{0,31}$`. Invalid values are dropped with a fixed
+    /// diagnostic when debug logging is enabled. Deduplication takes place in memory.
+    public static func info(_ name: String, _ value: InfoValue, options: InfoOptions? = nil) {
+        Engine.shared.info(name, value, ts: options?.ts)
+    }
+
     // MARK: - Flush & opt-out
 
     /// Starts an immediate flush and waits until the events already buffered
@@ -91,6 +108,25 @@ public enum PeriscopIQ {
     /// through it.
     public static func optIn() {
         Engine.shared.optIn()
+    }
+
+    // MARK: - Cohort mode (#117)
+
+    /// Grants or withdraws permission to use an app-scoped Cohort identifier.
+    ///
+    /// A grant applies to the current process. Withdrawal stops Cohort delivery,
+    /// clears buffered events, and deletes SDK-managed Cohort data. The host
+    /// reapplies the user's consent choice at launch.
+    public static func setCohortConsent(granted: Bool) {
+        Engine.shared.cohortConsent(granted: granted)
+    }
+
+    /// Discards queued Cohort events and replaces the locally stored install value.
+    ///
+    /// The SDK can replace it when Cohort consent is active and secure storage
+    /// is available. The replacement produces a new, unlinkable Cohort hash.
+    public static func resetCohortIdentifier() {
+        Engine.shared.resetCohortIdentifier()
     }
 
 }
@@ -158,7 +194,22 @@ enum PlatformContext {
 }
 
 private enum Lifecycle {
-    static func install() { _ = observers }
+    static func install() {
+        _ = observers
+        #if (os(watchOS) && canImport(WatchKit)) || canImport(UIKit) || canImport(AppKit)
+        Task { @MainActor in
+            // Hosts can configure after the initial activation notification.
+            #if os(watchOS) && canImport(WatchKit)
+            let active = WKApplication.shared().applicationState == .active
+            #elseif canImport(UIKit)
+            let active = UIApplication.shared.applicationState == .active
+            #elseif canImport(AppKit)
+            let active = NSApp?.isActive == true
+            #endif
+            if active { Engine.shared.foreground() }
+        }
+        #endif
+    }
 
     // Observer tokens are kept alive for the process and never accessed after install.
     nonisolated(unsafe) private static let observers: [any NSObjectProtocol] = {
@@ -179,6 +230,7 @@ private enum Lifecycle {
         let center = NotificationCenter.default
         return [
             center.addObserver(forName: background, object: nil, queue: nil) { _ in
+                Engine.shared.background()
                 #if canImport(UIKit) && !os(watchOS)
                 Task { @MainActor in await flushWithAssertion() }
                 #else

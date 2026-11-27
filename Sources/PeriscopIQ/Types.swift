@@ -9,7 +9,8 @@ import Foundation
 public enum PrivacyMode: Sendable, Equatable {
     /// Default. No identifiers are stored, derived or transmitted.
     case zeroId
-    /// Server-approved Cohort mode. Configuration is rejected until issue #117.
+    /// Server-approved Cohort mode. With consent, the SDK stores a random,
+    /// app-scoped install value and derives the `cohortHash` from it.
     case cohort
 
     /// Wire-schema value.
@@ -27,7 +28,7 @@ public enum Environment: Sendable, Equatable, Hashable {
     case production
     /// TestFlight traffic, reported separately from production.
     case testflight
-    /// Development traffic, captured locally or sent tagged as debug.
+    /// Development traffic, captured locally with network delivery disabled.
     case debug
 
     /// Wire-schema value.
@@ -38,6 +39,73 @@ public enum Environment: Sendable, Equatable, Hashable {
         case .debug: return "debug"
         }
     }
+}
+
+/// Per-app configuration for the automatic lifecycle events (spec §4).
+///
+/// A partial map: each flag defaults as documented in the spec's table —
+/// `launch` and `foreground` default to `true` (on), `firstLaunchOfVersion` and
+/// `update` default to `false` (off). An event that is disabled — or that the
+/// SDK cannot detect (Zero-ID without a host version store) — is never sent.
+public struct AutomaticEvents: Sendable, Equatable {
+    /// `app.launch` (cold/warm) at app launch. Default `true`.
+    public var launch: Bool = true
+    /// `app.foreground` at each foreground transition. Default `true`.
+    public var foreground: Bool = true
+    /// `app.firstLaunchOfVersion` — the first launch of the current app version.
+    /// Default `false`. Requires Cohort mode with consent or a host version store.
+    public var firstLaunchOfVersion: Bool = false
+    /// `app.update` — each launch whose version differs from the last-seen version.
+    /// Default `false`. Requires Cohort mode with consent or a host version store.
+    public var update: Bool = false
+
+    /// Creates with the documented defaults.
+    public init(launch: Bool = true, foreground: Bool = true, firstLaunchOfVersion: Bool = false, update: Bool = false) {
+        self.launch = launch
+        self.foreground = foreground
+        self.firstLaunchOfVersion = firstLaunchOfVersion
+        self.update = update
+    }
+}
+
+/// The value carried by an `info` event (spec §3 — a configuration-state count).
+///
+/// The wire format is a boolean or a short enum token matching
+/// `^[a-z0-9][a-z0-9_.-]{0,31}$` (max 32 characters). Anything else is rejected
+/// with `E_INFO_VALUE`.
+public enum InfoValue: Sendable, Equatable {
+    /// A boolean flag.
+    case boolean(Bool)
+    /// A short enum token (max 32 characters).
+    case token(String)
+
+    /// Creates a boolean info value.
+    public init(_ bool: Bool) { self = .boolean(bool) }
+    /// Creates a token info value.
+    public init(_ token: String) { self = .token(token) }
+}
+
+extension InfoValue: Encodable {
+    /// Encodes the underlying Boolean or short enum token.
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.singleValueContainer()
+        switch self {
+        case .boolean(let bool): try container.encode(bool)
+        case .token(let token): try container.encode(token)
+        }
+    }
+}
+
+/// Host-owned persistence for the last seen app version (for example, `"2.3.1"`).
+///
+/// Supply a store to enable opt-in version events in Zero-ID. It should be scoped to
+/// the configured app and accessible from any thread. The SDK compares full local
+/// versions and sends only the previous `major.minor` bucket as an update parameter.
+public protocol VersionStore: Sendable {
+    /// Returns the last seen semantic version, or `nil` for a fresh store.
+    func lastSeenVersion() -> String?
+    /// Persists the current semantic version.
+    func saveLastSeenVersion(_ version: String)
 }
 
 /// Options accepted by `PeriscopIQ.configure(appID:ingestKey:options:)`.
@@ -58,8 +126,7 @@ public struct Options: Sendable {
     /// When `nil` (the default), the environment is detected: DEBUG builds
     /// report `.debug`; release builds on Apple platforms read the App Store
     /// receipt and report `.testflight` for a `sandboxReceipt` bundle or
-    /// `.production` otherwise; Linux builds report `.production`. The
-    /// environment is never inferred from device or network signals.
+    /// `.production` otherwise. Other release builds default to `.production`.
     public var environment: Environment? = nil
     /// Maximum number of events per batch (1–100). Defaults to 25.
     public var batchSize: Int = 25
@@ -74,13 +141,22 @@ public struct Options: Sendable {
     /// bodies, payloads or parameter values.
     public var debugLogging: Bool? = nil
     /// When `true` (the default), the SDK emits `session` events at the end
-    /// of each volatile in-memory session. Disable with `false` to keep the
-    /// SDK in pre-session-detection mode.
+    /// of each volatile in-memory session. Set `false` to disable summaries.
+    /// Info deduplication still follows session boundaries.
     public var sessionsEnabled: Bool = true
     /// Host-owned persistence for the opt-out preference (see ``OptOutStore``).
-    /// The SDK itself never stores anything. When `nil`, opt-out is
-    /// process-scoped only.
+    /// When `nil`, opt-out applies to the current process.
     public var optOutStore: (any OptOutStore)? = nil
+    /// The automatic lifecycle events (spec §4). Defaults: `launch` and
+    /// `foreground` on, `firstLaunchOfVersion` and `update` off.
+    public var automaticEvents: AutomaticEvents = AutomaticEvents()
+    /// Requires an explicit Cohort consent grant each launch. Defaults to `true`.
+    /// The app developer decides whether to disable this gate with legal guidance.
+    /// Gated events stay local until a grant enables delivery for subsequent events.
+    public var cohortConsentGated: Bool = true
+    /// Host-owned store for the last seen app version. With either version event
+    /// enabled, a consented Cohort app defaults to SDK-managed secure storage.
+    public var versionStore: (any VersionStore)? = nil
 
     /// Creates options with the documented defaults.
     public init() {}
@@ -110,6 +186,15 @@ public struct EventOptions: Sendable {
 
     /// Creates options with the documented defaults.
     public init() {}
+}
+
+/// Options for an `info` event.
+public struct InfoOptions: Sendable {
+    /// Unix-second timestamp, using the same rules as ``EventOptions/ts``.
+    public var ts: Int64?
+
+    /// Creates options with the documented defaults.
+    public init(ts: Int64? = nil) { self.ts = ts }
 }
 
 /// Options for a `value` event.
@@ -170,7 +255,6 @@ struct Config: Sendable {
 
     init?(appID: String, ingestKey: String, options: Options) {
         guard BatchValidator.matches(BatchValidator.appIDRegex, appID),
-              options.privacyMode == .zeroId,
               options.environment != nil,
               (1...100).contains(options.batchSize),
               (1...600).contains(options.flushIntervalSeconds),

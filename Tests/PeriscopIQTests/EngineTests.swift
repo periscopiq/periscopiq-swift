@@ -48,6 +48,7 @@ struct EngineTests {
     @Test func backgroundFlushSendsPartialBatch() async throws {
         let test = TestEngine()
         test.track("exit")
+        test.engine.background()
         await test.engine.flush(background: true)
         #expect(try events(in: await test.transport.requests).first?["name"] == .string("exit"))
     }
@@ -56,6 +57,7 @@ struct EngineTests {
         let test = TestEngine(batchSize: 1, script: [.blocked])
         test.track("active")
         test.track("waiting")
+        test.engine.background()
         let flush = Task { await test.engine.flush(background: true) }
         try #require(await eventually { await test.timers.has(.background) })
         try #require(await eventually { await test.transport.requests.count == 1 })
@@ -232,17 +234,14 @@ struct EngineTests {
         #expect(test.diagnostics.all == ["Event captured locally.", "Event dropped (E_NAME_GRAMMAR)."])
     }
 
-    @Test func debugEnvironmentSendsTaggedDebugTraffic() async throws {
+    @Test func debugEnvironmentCapturesWithoutSending() async {
         var options = Options()
         options.environment = .debug
         let test = TestEngine(batchSize: 1, options: options)
         test.track("sensitive_event")
         await test.engine.flush()
-        let requests = await test.transport.requests
-        try #require(requests.count == 1)
-        let envelope = try JSONDecoder().decode([String: JSONValue].self, from: requests[0].body)
-        #expect(envelope["env"] == .string("debug"))
-        #expect(try events(in: requests).first?["name"] == .string("sensitive_event"))
+        #expect(await test.transport.requests.isEmpty)
+        #expect(test.diagnostics.all == ["Event captured locally."])
     }
 
     @Test func byteLimitSplitsBatchesEvenBelowCountLimit() async throws {

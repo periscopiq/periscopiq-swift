@@ -1,4 +1,3 @@
-# Zero-ID mode forbids required-reason APIs everywhere today.
-# Add one repository-relative path per line (e.g.
-# Sources/PeriscopIQ/SomeRequiredReasonConsumer.swift) to exempt a file.
-# Lines beginning with '#' are ignored.
+# Apple Cohort storage only. The engine guards access by configured mode and
+# consent, except for explicit deletion of Cohort data on withdrawal.
+Sources/PeriscopIQ/CohortStorage.swift

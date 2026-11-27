@@ -2,11 +2,8 @@ import Foundation
 
 /// Host-owned persistence for the app-level opt-out preference.
 ///
-/// The SDK itself never stores anything. This hook — configured on the
-/// ``Options`` passed to ``PeriscopIQ/configure(appID:ingestKey:options:)`` — is
-/// the only app-level persistence the SDK performs, and it is entirely the
-/// host's own. In Zero-ID mode the host is responsible for whether (and how)
-/// the preference is persisted; the SDK itself never writes to any store.
+/// Configure this hook through ``Options/optOutStore``. The host controls
+/// whether and where the preference is persisted.
 public protocol OptOutStore: Sendable {
     /// The persisted preference. Returns `true` when the app is opted out.
     func load() -> Bool
@@ -26,13 +23,15 @@ internal protocol DefaultsSeam: Sendable {
     func value(forKey key: String) -> Bool
 }
 
-/// Secure storage seam (key-value secure store, e.g. an app-secure store).
+/// Secure key-value storage seam.
 ///
-/// The Zero-ID path never writes through this seam. The planned Cohort-mode
-/// install value (privacy spec §3.1) is the expected secured-store user.
+/// The SDK uses this only for consented Cohort identity and opt-in version
+/// detection, or to delete that data after withdrawal. Tests inject fakes.
 internal protocol SecuredSeam: Sendable {
     func storeData(_ data: Data, forKey key: String) throws
-    func data(forKey key: String) -> Data?
+    func data(forKey key: String) throws -> Data?
+    /// Removes the stored value for a key. A missing value is not an error.
+    func deleteData(forKey key: String) throws
 }
 
 /// File-system seam.

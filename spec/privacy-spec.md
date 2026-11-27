@@ -178,30 +178,31 @@ Every field that appears in the batch envelope v1, with type, allowed values, an
 which it is valid. This table MUST match `packages/schemas`' exported `ALLOWED_FIELDS` exactly
 (enforced by a test in `packages/schemas`).
 
-| Field                     | Type    | Allowed values                                                                              | Valid modes                                                             |
-| ------------------------- | ------- | ------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
-| `v`                       | literal | `1`                                                                                         | both                                                                    |
-| `appId`                   | string  | `^app_[A-Za-z0-9_-]{8,64}$`                                                                 | both                                                                    |
-| `env`                     | string  | `production`, `testflight`, `debug`                                                         | both                                                                    |
-| `privacyMode`             | string  | `zero_id`, `cohort`                                                                         | both                                                                    |
-| `sdk.name`                | string  | 1–64 characters                                                                             | both                                                                    |
-| `sdk.version`             | string  | SemVer 2.0.0                                                                                | both                                                                    |
-| `context.platform`        | string  | `ios`, `android`, `web`, `macos`, `windows`, `linux`, `other`                               | both                                                                    |
-| `context.osMajor`         | integer | ≥ 0                                                                                         | both                                                                    |
-| `context.deviceClass`     | string  | `phone`, `tablet`, `desktop`, `tv`, `watch`, `headset`                                      | both                                                                    |
-| `context.appVersion`      | string  | SemVer 2.0.0                                                                                | both                                                                    |
-| `context.locale`          | string  | BCP 47 language or language-region tag (e.g. `en`, `en-US`)                                 | both                                                                    |
-| `events[].type`           | string  | `view`, `feature`, `event`, `value`, `session`                                              | both                                                                    |
-| `events[].name`           | string  | `^[a-z][a-z0-9_.]{0,63}$` (max 64 characters)                                               | `view`/`feature`/`event`/`value` events                                 |
-| `events[].durationBucket` | string  | `lt10s`, `10-30s`, `30s-1m`, `1-3m`, `3-10m`, `10-30m`, `30m+`                              | `session` events only                                                   |
-| `events[].viewsBucket`    | string  | `0`, `1`, `2-3`, `4-6`, `7-10`, `11-20`, `21+`                                              | `session` events only                                                   |
-| `events[].features`       | array   | ≤ 20 feature names, each matching the event-name grammar (deduplicated, capped at write)    | `session` events only                                                   |
-| `events[].ts`             | integer | unix seconds, ≥ 0; a multiple of 60 in `zero_id`                                            | both                                                                    |
-| `events[].params`         | object  | key ≤ 32 characters, ≤ 10 entries, value `string` ≤ 100 chars / finite `number` / `boolean` | both                                                                    |
-| `events[].value`          | number  | finite number                                                                               | `value` events only                                                     |
-| `events[].unit`           | string  | ≤ 32 characters                                                                             | `value` events only                                                     |
-| `events[].cohortHash`     | string  | 64 lowercase hex characters                                                                 | `cohort` mode only; rejected in `zero_id`                               |
-| `events[].sessionSeq`     | integer | ≥ 0                                                                                         | `cohort` mode only; rejected in `zero_id` and never on `session` events |
+| Field                     | Type             | Allowed values                                                                              | Valid modes                                                                                   |
+| ------------------------- | ---------------- | ------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `v`                       | literal          | `1`                                                                                         | both                                                                                          |
+| `appId`                   | string           | `^app_[A-Za-z0-9_-]{8,64}$`                                                                 | both                                                                                          |
+| `env`                     | string           | `production`, `testflight`, `debug`                                                         | both                                                                                          |
+| `privacyMode`             | string           | `zero_id`, `cohort`                                                                         | both                                                                                          |
+| `sdk.name`                | string           | 1–64 characters                                                                             | both                                                                                          |
+| `sdk.version`             | string           | SemVer 2.0.0                                                                                | both                                                                                          |
+| `context.platform`        | string           | `ios`, `android`, `web`, `macos`, `windows`, `linux`, `other`                               | both                                                                                          |
+| `context.osMajor`         | integer          | ≥ 0                                                                                         | both                                                                                          |
+| `context.deviceClass`     | string           | `phone`, `tablet`, `desktop`, `tv`, `watch`, `headset`                                      | both                                                                                          |
+| `context.appVersion`      | string           | SemVer 2.0.0                                                                                | both                                                                                          |
+| `context.locale`          | string           | BCP 47 language or language-region tag (e.g. `en`, `en-US`)                                 | both                                                                                          |
+| `events[].type`           | string           | `view`, `feature`, `event`, `value`, `session`, `info`                                      | both                                                                                          |
+| `events[].name`           | string           | `^[a-z][a-z0-9_.]{0,63}$` or the reserved `app.*` automatic event names (max 64 characters) | `view`/`feature`/`event`/`value`/`info` events; reserved `app.*` names only on `event` events |
+| `events[].durationBucket` | string           | `lt10s`, `10-30s`, `30s-1m`, `1-3m`, `3-10m`, `10-30m`, `30m+`                              | `session` events only                                                                         |
+| `events[].viewsBucket`    | string           | `0`, `1`, `2-3`, `4-6`, `7-10`, `11-20`, `21+`                                              | `session` events only                                                                         |
+| `events[].features`       | array            | ≤ 20 feature names, each matching the event-name grammar (deduplicated, capped at write)    | `session` events only                                                                         |
+| `events[].ts`             | integer          | unix seconds, ≥ 0; a multiple of 60 in `zero_id`                                            | both                                                                                          |
+| `events[].params`         | object           | key ≤ 32 characters, ≤ 10 entries, value `string` ≤ 100 chars / finite `number` / `boolean` | both                                                                                          |
+| `events[].value`          | number           | finite number                                                                               | `value` events only                                                                           |
+| `events[].value` (info)   | boolean / string | boolean, or short enum token `^[a-z0-9][a-z0-9_.-]{0,31}$` (max 32 characters)              | `info` events only                                                                            |
+| `events[].unit`           | string           | ≤ 32 characters                                                                             | `value` events only                                                                           |
+| `events[].cohortHash`     | string           | 64 lowercase hex characters                                                                 | `cohort` mode only; rejected in `zero_id`                                                     |
+| `events[].sessionSeq`     | integer          | ≥ 0                                                                                         | `cohort` mode only; rejected in `zero_id` and never on `session`/`info` events                |
 
 Any field not listed in this table is MUST NOT appear in a batch — the ingest worker and the
 schema validator reject unknown fields at every level ([#28](#28)).
@@ -257,6 +258,78 @@ own-period salt required), but no salted hash is ever derived or stored for a se
   `apps/api/src/cohort-purge.ts`) — a Cohort → Zero-ID switch never purges or touches them.
 - Session events never enter the R2 archive or DLQ in a per-session form; the archive carries
   the daily session-rollup rows only (see `apps/ingest/src/queue-consumer.ts`).
+
+### 4c. Info events and daily info rollups (#176)
+
+An `info` event is an aggregate event — one per (name, value) configuration-state count — carried
+by apps in both privacy modes. It is emitted at most once per session per name by the SDK
+(see `docs/sdk/spec.md` §3) and carries only:
+
+- `ts` — a unix-seconds timestamp (a multiple of 60 in `zero_id` mode);
+- `name` — the event-name grammar (`^[a-z][a-z0-9_.]{0,63}$`);
+- `value` — a boolean or a short enum token matching `^[a-z0-9][a-z0-9_.-]{0,31}$`
+  (max 32 characters — no free text); anything else is rejected with the reason code
+  `E_INFO_VALUE`;
+- `cohortHash` — cohort mode only, the same 64-hex client-side hash as any other cohort event.
+
+It MUST NOT carry `durationBucket`, `viewsBucket`, `features`, `params`, `unit`,
+`sessionId` / `session_id` / `sessionID` / `sid` / `session_identifier` or `sessionSeq` — every
+one is rejected at ingest. No raw value beyond the boolean/enum-token is stored.
+
+**Dedup contract.** The SDK dedupes in memory (at most one info event per session per name); the
+server counts every accepted event as sent — repeated identical info events in one batch are
+counted per event, never deduplicated server-side. Redelivery of a batch is idempotent via the
+per-batch ledger, so a redelivered batch does not double-count.
+
+**PII.** The privacy scrubber applies to the info name AND the info value (booleans are
+stringified before the checks) — a hit on either drops the whole event with `E_PII_REJECTED`.
+
+**Storage.** Info events feed the daily info rollup tables only: `rollup_info_daily` (count per
+(name, value) per UTC day, per coarse-dimension group) plus the `rollup_info_batches`
+idempotency ledger. Both are Zero-ID-safe in both modes — they hold aggregate counts only, never
+identifiers, never salted hashes, never per-event records. In cohort mode the HTTP ingest path
+still enforces the cohort rules (`cohortHash` required, own-period salt required), but no salted
+hash is ever derived or stored for an info event.
+
+**Guarantees.**
+
+- `rollup_info_daily` / `rollup_info_batches` are registered in the explicit Zero-ID-safe set
+  (`ZERO_ID_SAFE_TABLES` in `apps/api/src/cohort-purge.ts`) — a Cohort → Zero-ID switch never
+  purges or touches them.
+- Info events never enter the R2 archive or DLQ in a per-event form; the archive carries the
+  daily info-rollup rows only (`kind: "info_rollup"`, see `apps/ingest/src/queue-consumer.ts`).
+- **M2 hook (#28 / #33).** Closed-schema allowed values (#28) and the small-count thresholds
+  (#33, `INFO_SMALL_COUNT_THRESHOLD` in `packages/rollups/src/info.ts`) are not enforced yet —
+  every accepted info event is counted as sent. The hook is documented in
+  `docs/infra/rollups.md` and the PQL spec.
+
+### 4d. App lifecycle events (#177)
+
+`app.*` is a **reserved namespace** for the automatic SDK lifecycle events — no custom event may
+use it. All four events are `type: "event"` wire events (see `docs/sdk/spec.md` §4):
+
+| Event                     | Wire name                  | Params                                                                 | Notes                                                    |
+| ------------------------- | -------------------------- | ---------------------------------------------------------------------- | -------------------------------------------------------- |
+| App launch (cold or warm) | `app.launch`               | `launch`: `"cold"` or `"warm"` (required)                              | emitted once per app launch                              |
+| Foreground                | `app.foreground`           | none                                                                   | emitted at each foreground transition                    |
+| First launch of a version | `app.firstLaunchOfVersion` | none                                                                   | requires Cohort mode or the host app's own version store |
+| App update                | `app.update`               | `fromVersion`: coarse `"major.minor"` bucket (e.g. `"2.3"`) (required) | requires Cohort mode or the host app's own version store |
+
+Any other `app.*` name — and any documented name on any other event type — is rejected at
+ingest with `E_RESERVED_NAME` (per-event-splittable). Extra or invalid params on any
+documented event are rejected the same way. The events are themselves Zero-ID-safe: no
+identifiers, no raw semver, no per-event detail — the params are coarse tokens only.
+
+**Zero-ID mode.** Zero-ID SDKs only send `app.launch` and `app.foreground`. They have no
+durable storage (§2.1, #116) and so cannot detect install or version state — a Zero-ID SDK MUST
+NOT send `app.firstLaunchOfVersion` or `app.update`. The server accepts any of the four in
+both modes: the wire schema is a closed, mode-agnostic format, and a Zero-ID SDK that sends
+the version-related events is caught at the SDK contract, not the wire gate.
+
+**Server side.** No mode-based rejection of the version-related events at ingest. All four
+events flow through the normal event path (scrubber → debug allowance → cohort re-hash in
+cohort mode) and feed the normal daily event counts — aggregate-only, never per-event
+records, no per-event rollup tables.
 
 ## 5. coarseRegion
 
@@ -380,7 +453,7 @@ review.
 | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------- |
 | PRIV-ZIP-001    | After deploy, application code paths in the ingest worker and API never log, persist, or transmit a raw IP address; a request's only network-derived signal is `request.cf.country`                                                                                                                          | #25             |
 | PRIV-META-001   | Events are normalized to the coarse buckets defined by the wire schema (ts a multiple of 60 in zero_id; platform/osMajor/deviceClass/appVersion/locale per schema) or dropped                                                                                                                                | #26             |
-| PRIV-PII-001    | Event `name` and `params` are structurally validated and scrubbed against a structural PII pattern list before any persistence; violations are rejected, never sanitized into place                                                                                                                          | #27             |
+| PRIV-PII-001    | Event `name` and `params` (and for `info` events the `value`) are structurally validated and scrubbed against a structural PII pattern list before any persistence; violations are rejected, never sanitized into place                                                                                      | #27             |
 | PRIV-SCHEMA-001 | Batches are rejected at every level for unknown fields (`v`, `appId`, `env`, `sdk`, `privacyMode`, `context`, `events[]`, `params`) — the wire schema is closed                                                                                                                                              | #28             |
 | PRIV-WIRE-001   | Every batch conforms to `batch.v1`: `v` literal 1, `appId` matches `^app_[A-Za-z0-9_-]{8,64}$`, env/platform/deviceClass/locale enums, semver grammar, event-count ≤ 100, ≤ 64 KiB, name grammar, params limits, coarse `ts` in zero_id                                                                      | #37             |
 | PRIV-COH-001    | In cohort mode, every event carries a 64-hex `cohortHash` computed as `SHA-256(utf8(installValue + appId))` and the server stores `HMAC-SHA-256(key = salt, message = utf8(cohortHash + appId))` truncated to 32 lowercase hex — never the install value, never the raw cohortHash                           | #29             |

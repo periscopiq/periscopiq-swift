@@ -1,16 +1,9 @@
 #!/usr/bin/env bash
 # Zero-ID mode source check (issue #116).
 #
-# Fails when forbidden APIs appear in Sources/:
-#   never allowed:    UserDefaults, FileManager, Keychain/SecItem,
-#                     identifierForVendor, advertisingIdentifier,
-#                     ASIdentifierManager
-#   allow-listed only: required-reason APIs (systemUptime, mach_absolute_time,
-#                     creationDate, modificationDate, volumeAvailableCapacity,
-#                     activeKeyboards) — allowed only in files listed in
-#                     scripts/check-zero-id-apis.allowlist
-#
-# The allow-list is intentionally empty in the Zero-ID SDK today.
+# Sensitive APIs may appear only in the file allow-listed for Cohort storage.
+# Device identifiers, preferences, file storage, and required-reason APIs
+# remain prohibited throughout Sources/.
 
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
@@ -35,32 +28,21 @@ is_allow_listed() {
     return 1
 }
 
-# Required-reason patterns may only appear in allow-listed files.
-required_reason=(
+cohort_storage=("SecItem" "Keychain")
+
+never=(
+    "UserDefaults"
+    "FileManager"
+    "SecKey"
+    "identifierForVendor"
+    "advertisingIdentifier"
+    "ASIdentifierManager"
     "systemUptime"
     "mach_absolute_time"
     "creationDate"
     "modificationDate"
     "volumeAvailableCapacity"
     "activeKeyboards"
-)
-is_required_reason() {
-    local pattern="$1" entry
-    for entry in "${required_reason[@]}"; do
-        [[ "$entry" == "$pattern" ]] && return 0
-    done
-    return 1
-}
-
-never=(
-    "UserDefaults"
-    "FileManager"
-    "SecItem"
-    "SecKey"
-    "Keychain"
-    "identifierForVendor"
-    "advertisingIdentifier"
-    "ASIdentifierManager"
 )
 
 file_count=0
@@ -73,11 +55,11 @@ fi
 fail=0
 while IFS= read -r -d '' file; do
     rel="${file#./}"
-    for pattern in "${never[@]}" "${required_reason[@]}"; do
+    for pattern in "${never[@]}" "${cohort_storage[@]}"; do
         if ! grep -n -F -e "$pattern" "$file" >/dev/null 2>&1; then
             continue
         fi
-        if is_required_reason "$pattern" && is_allow_listed "$rel"; then
+        if [[ "$pattern" == "SecItem" || "$pattern" == "Keychain" ]] && is_allow_listed "$rel"; then
             continue
         fi
         echo "::error::$rel contains forbidden API '$pattern':"

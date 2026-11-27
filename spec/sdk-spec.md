@@ -24,21 +24,23 @@ wire schema (`batch.v1`, `v: 1`) in `packages/schemas`; the privacy-mode values 
 | `feature(name, options?)`      | Send a `feature` event.                                                                       |
 | `event(name, options?)`        | Send a generic `event`.                                                                       |
 | `value(name, value, options?)` | Send a `value` event carrying a numeric `value` (and optional `unit`).                        |
+| `info(name, value, options?)`  | Send an `info` event (configuration-state count).                                             |
 | `flush()`                      | Flush any buffered events immediately (idempotent).                                           |
 | `optOut()`                     | Permanently stop sending events (app-level opt-out).                                          |
 | `optIn()`                      | Re-enable sending after an opt-out.                                                           |
 
 ### 1.2 `configure` options
 
-| Option                 | Type                                              | Default                        | Required |
-| ---------------------- | ------------------------------------------------- | ------------------------------ | -------- |
-| `appId`                | `app_` + 8–64 chars (`^app_[A-Za-z0-9_-]{8,64}$`) | —                              | Yes      |
-| `privacyMode`          | `zero_id` \| `cohort`                             | `zero_id`                      | No       |
-| `endpoint`             | `https://<ingest-origin>/v1/ingest`               | derived from app's environment | No       |
-| `environment`          | `production` \| `testflight` \| `debug`           | `production`                   | No       |
-| `batchSize`            | integer, 1–100                                    | 25 events                      | No       |
-| `flushIntervalSeconds` | integer, 1–600                                    | 30                             | No       |
-| `debug`                | boolean                                           | `false`                        | No       |
+| Option                 | Type                                                                                         | Default                        | Required |
+| ---------------------- | -------------------------------------------------------------------------------------------- | ------------------------------ | -------- |
+| `appId`                | `app_` + 8–64 chars (`^app_[A-Za-z0-9_-]{8,64}$`)                                            | —                              | Yes      |
+| `privacyMode`          | `zero_id` \| `cohort`                                                                        | `zero_id`                      | No       |
+| `endpoint`             | `https://<ingest-origin>/v1/ingest`                                                          | derived from app's environment | No       |
+| `environment`          | `production` \| `testflight` \| `debug`                                                      | `production`                   | No       |
+| `batchSize`            | integer, 1–100                                                                               | 25 events                      | No       |
+| `flushIntervalSeconds` | integer, 1–600                                                                               | 30                             | No       |
+| `debug`                | boolean                                                                                      | `false`                        | No       |
+| `automaticEvents`      | partial map of `launch` / `foreground` / `firstLaunchOfVersion` / `update` booleans (see §4) | see §4                         | No       |
 
 `privacyMode` defaults to `zero_id` for every new app (per `docs/privacy/spec.md` §1). Opting into
 Cohort mode MUST be granted and recorded server-side ([#31](#31)); the SDK MUST NOT switch an app
@@ -76,6 +78,7 @@ view(name, { ts?, params? }?)
 feature(name, { ts?, params? }?)
 event(name, { ts?, params? }?)
 value(name, value, { ts?, params?, unit? }?)
+info(name, value, { ts? }?)
 flush(): Promise<void>
 optOut(): void   // persists the opt-out preference; discards any buffered events
 optIn(): void    // re-enables sending after an opt-out
@@ -84,7 +87,7 @@ optIn(): void    // re-enables sending after an opt-out
 `ts` defaults to the current time; in `zero_id` mode the SDK MUST quantize it to a multiple of
 60 seconds before sending (or reject the event if an explicit `ts` would not be coarse).
 
-`view`/`feature`/`event`/`value` return synchronously; delivery is asynchronous.
+`view`/`feature`/`event`/`value`/`info` return synchronously; delivery is asynchronous.
 
 ## 2. Session tracking (#175)
 
@@ -102,7 +105,7 @@ aggregate-only: the ingest worker derives daily session rollups (`rollup_session
 | App backgrounds (or the page hides)                      | End the session immediately                            |
 
 At the end of a session the SDK MUST emit **exactly one** `session` event into the normal batch
-buffer (it is flushed by the usual triggers, §3). "Activity" means any
+buffer (it is flushed by the usual triggers, §5). "Activity" means any
 `view(...)` / `feature(...)` / `event(...)` / `value(...)` call. A session has no start/end
 timestamps of its own — no `sessionId`, no sequence number, no raw duration or view count, no
 `name`, no `params`.
@@ -154,7 +157,84 @@ disk-persistence test for session tracking is #116 (it extends the existing no-d
 - Session state lives only in volatile, in-memory process state.
 - Both modes emit the same session event shape; only the presence of `cohortHash` differs.
 
-## 3. Buffering and flush triggers
+## 3. Info events (#176)
+
+Configuration-state counts: one `info` event per (name, value) per session is sent by the SDK,
+once per session per name (deduplicated in memory only). An info event carries **no** value-level
+detail beyond the short enum token (or boolean) the wire schema accepts — it is the server-side
+aggregate that turns repeated sends into daily counts.
+
+### 3.1 The info event
+
+```
+{ "type": "info", "name": "<event-name grammar>",
+  "value": <boolean | "<short enum token>">,
+  "ts": <unix seconds>,  "cohortHash": "<64 lowercase hex>" }  // cohort mode only
+```
+
+- `name` — the event-name grammar: `^[a-z][a-z0-9_.]{0,63}$` (`NAME_REGEX`).
+- `value` — a **boolean** (`true`/`false`) or a short enum token matching
+  `^[a-z0-9][a-z0-9_.-]{0,31}$` (`INFO_VALUE_REGEX`) — at most 32 characters, no free text.
+  Anything else is rejected with the reason code `E_INFO_VALUE`.
+- `ts` — unix seconds, a multiple of 60 in `zero_id` mode (like every other event).
+- **No identifier fields** — `sessionId` / `session_id` / `sessionID` / `sid` / `session_identifier`
+  and `sessionSeq` are rejected (`E_SESSION_ID_FIELD` / `E_SESSION_SEQ`). The wire schema is
+  closed — any other field is rejected at ingest.
+- **Zero-ID mode** — the SDK MUST NOT send a `cohortHash`. Info events are Zero-ID-safe
+  aggregate rows (like every other Zero-ID rollup): daily counts per (name, value) in
+  `rollup_info_daily`, never per-event records.
+- **Cohort mode** — the SDK MUST send the `cohortHash` (same vocabulary as the other cohort
+  events). Info events still aggregate-only — no per-event salted hash, no per-event record.
+
+### 3.2 Dedup contract
+
+The SDK MUST send at most **one** `info` event per session per name. In-memory dedup is the SDK's
+job: the server counts every accepted event as sent (repeated identical info events in one
+batch are counted per event, not deduplicated). Across sessions, repeated identical info events
+are also counted as sent — the server never dedupes across sends.
+
+### 3.3 M2 hook (#28 / #33)
+
+Closed-schema allowed values (#28) and small-count thresholds (#33) are M2 — the server enforces
+them at write time when they land; until then, every accepted info event is counted.
+
+## 4. Automatic app lifecycle events (#177)
+
+The SDK emits four **automatic** lifecycle events — the app never calls them and no custom
+event may use their names. Every one is a `type: "event"` wire event whose `name` is reserved in
+the `app.*` namespace (any other `app.*` name — or any documented name on any other event type —
+is rejected with `E_RESERVED_NAME`):
+
+| Event                     | Wire name                  | Params                                                               | Emitted when                                                 | Default |
+| ------------------------- | -------------------------- | -------------------------------------------------------------------- | ------------------------------------------------------------ | ------- |
+| App launch (cold or warm) | `app.launch`               | `launch`: `"cold"` or `"warm"` (required)                            | once per app launch                                          | on      |
+| Foreground                | `app.foreground`           | none                                                                 | each time the app reaches the foreground                     | on      |
+| First launch of a version | `app.firstLaunchOfVersion` | none                                                                 | the first launch of the current app version                  | off†    |
+| App update                | `app.update`               | `fromVersion`: coarse `"major.minor"` bucket (e.g. `2.3`) (required) | each launch whose version differs from the last-seen version | off†    |
+
+† The two version-related events require Cohort mode or the host app's own version store —
+Zero-ID SDKs have neither (no durable storage, docs/privacy/spec.md §2.1 / #116) and MUST NOT send them.
+
+Each event is **individually disableable** through `configure` — the `automaticEvents` option,
+a partial map of the four event keys (`launch`, `foreground`, `firstLaunchOfVersion`,
+`update`; omitted keys default as documented in the table). An event that is disabled — or that
+is disabled by the mode it cannot detect (Zero-ID for the version-related events) — is simply
+never emitted; it is never re-emitted, rewritten or sent as anything else.
+
+`app.launch`'s `launch` param is the SDK's own launch-state judgment (cold = process
+cold-start, warm = resumed from a previous process) — the wire schema carries no other
+launch state. `app.update`'s `fromVersion` is the previous version's coarse `"major.minor"`
+bucket, never a raw semver — `"2.3"`, never `2.3.1-rc.1`.
+
+**Suppression.** All four events are captured but never sent under a test harness or with
+`debug: true` / a `debug` environment, exactly as every other event (§8).
+
+**Server side.** The ingest worker accepts all four events in both privacy modes — no
+mode-based rejection (see `docs/privacy/spec.md` §4d) — and they flow through the same
+scrubber, debug allowance and cohort re-hash as any other `event`-type event, feeding the
+normal daily event counts. No per-event rollup table exists for them.
+
+## 5. Buffering and flush triggers
 
 | Trigger                       | Action                                                                                                                                                                                                                           |
 | ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -165,9 +245,9 @@ disk-persistence test for session tracking is #116 (it extends the existing no-d
 
 The SDK holds events **only in volatile memory** (in Zero-ID mode, events are never persisted in
 any form). Buffering is in-memory; a submitted batch may be held briefly in a bounded internal
-queue for retries (§4).
+queue for retries (§6).
 
-## 4. Retry, backoff and bounded queue
+## 6. Retry, backoff and bounded queue
 
 After a failed or rejected send, the SDK MUST retry following exponential backoff with full jitter:
 
@@ -181,7 +261,7 @@ Bounded queue: at most 10 unsent batches are held in memory at any time. When th
 the **oldest batch is dropped** (drop-oldest). Drops are internal and invisible to the app; the
 SDK MUST NOT throw or block callers.
 
-## 5. Response handling
+## 7. Response handling
 
 | Status                  | Meaning                                                      | SDK behavior                                                                                                                                                                                                                                |
 | ----------------------- | ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -190,13 +270,13 @@ SDK MUST NOT throw or block callers.
 | `401 Unauthorized`      | Invalid ingest key                                           | Do NOT retry. Stop sending permanently for this app instance; surface the error; an app owner MUST rotate the key.                                                                                                                          |
 | `413 Payload Too Large` | Batch exceeds limits                                         | Drop the batch; reduce the effective batch size by 50% for the remainder of the session (bounded at 1); if a batch is still rejected at minimum size, stop sending.                                                                         |
 | `429 Too Many Requests` | Rate-limited                                                 | Stop sending for the duration of the `Retry-After` header (seconds; in HTTP-date form also supported). If no header is present, stop for the full backoff interval. After the window, resume. Do NOT retry a 429'd batch inside the window. |
-| `5xx`                   | Transient server error                                       | Retry the batch per §4 with exponential backoff + jitter; drop the batch after the last allowed attempt.                                                                                                                                    |
+| `5xx`                   | Transient server error                                       | Retry the batch per §6 with exponential backoff + jitter; drop the batch after the last allowed attempt.                                                                                                                                    |
 
 **Behavior when capped.** When the app is capped by quota or rate limiting, the SDK MUST stop
 sending until the `Retry-After` window expires (or the next period if none is provided). Dropped
 batches are not re-created, persisted, or replayed on next launch.
 
-## 6. Opt-out, debug and environment contract
+## 8. Opt-out, debug and environment contract
 
 - `optOut()` MUST stop all sends in-process, discard any buffered events, and persist the
   app-level preference in the app's standard preference store (e.g., UserDefaults / SharedPreferences).
@@ -214,7 +294,7 @@ batches are not re-created, persisted, or replayed on next launch.
 - App backgrounding: `flush()` MUST be triggered on app-backgrounds/page-hide, and the SDK MUST NOT
   lose events to process termination — it MUST complete or drop the flush before the process exits.
 
-## 7. Cohort identifier derivation
+## 9. Cohort identifier derivation
 
 Cohort mode derivation is pinned by the privacy spec (`docs/privacy/spec.md` §3.1–3.4) and
 `packages/privacy` (`deriveCohortInstallHash`, `hashCohortWithSalt`). The exact recipe:
@@ -237,7 +317,7 @@ characters.
 | `f7c0a12345e8c8ba3dd786c074db5f2a` | `app_web000000000000000000000001`  | `fd723947774d6bac33a2d50a88ded8433a6b02536088d6b2496070690f07e48b` | `7c7cbf15625318ef95fcf1e9b44d040b`         |
 | `112233445566778899aabbccddee0011` | `app_beta000000000000000000000002` | `6512bc17e9dad557f4d555763e07650bb4eec399c705ce796de6f1541eb66f12` | `104216433479c3b0c2d5a71d85444e06`         |
 
-## 8. An SDK MUST NEVER
+## 10. An SDK MUST NEVER
 
 - persist events to disk, localStorage, IndexedDB, files, or any other durable store
 - read advertising identifiers (IDFA / GAID) or any other identifier of any kind — neither to send nor to store
@@ -248,7 +328,7 @@ characters.
 - switch privacy modes on its own (Cohort mode is server-approved per app)
 - retry a batch past the maximum attempt count or silently rewrite a rejected event
 
-## 9. References
+## 11. References
 
 - Privacy spec: `docs/privacy/spec.md` (mode semantics, field table, guarantees)
 - Glossary: `docs/concepts/glossary.md` (ingest key, rollup, salt period)

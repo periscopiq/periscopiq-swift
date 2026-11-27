@@ -1,12 +1,28 @@
-# Apple privacy manifest guidance
+# Apple privacy manifest and App Store privacy answers
 
-## Zero-ID
+## What the SDK manifest declares
 
-The package ships `PrivacyInfo.xcprivacy` as a SwiftPM resource. It declares no tracking, no tracking domains, no collected data types, and no required-reason API access. The SDK keeps events and session state in memory. If the app supplies an opt-out preference at configuration (`options.optOutPreference`) or a version-store hook, the app controls its own persistence and declarations. The SDK never persists the opt-out preference or a version item itself.
+The package ships `PrivacyInfo.xcprivacy` as a SwiftPM resource. It applies to the binary in every mode:
 
-For an app that integrates the package, generate Xcode’s Privacy Report from an archive and confirm the SDK manifest is included and the combined report reflects the app’s data collection and APIs.
+- `NSPrivacyTracking` false, no tracking domains.
+- Collected data: **Product Interaction** — not linked, not tracking, purpose Analytics (every mode sends aggregate usage events).
+- Accessed APIs: `NSPrivacyAccessedAPICategoryUserDefaults` with reason `CA92.1` (the macOS Cohort identifier suite, scoped to the app's own defaults). No other required-reason category is used.
+- **Device ID is not declared** by the SDK, so Zero-ID apps do not inherit it.
 
-## Cohort
+The SDK keeps events and session state in memory. In Zero-ID it writes nothing to disk, UserDefaults or Keychain. The opt-out preference and version store are host-owned; the app declares any persistence it adds.
+
+## App Store Connect answers per mode
+
+| Question | Zero-ID | Cohort |
+| --- | --- | --- |
+| Product Interaction → Analytics | Yes — not linked to the user, not tracking | Yes — not linked, not tracking |
+| Device ID → Analytics | No | Yes — not linked to the user's identity, not tracking |
+| Data Used to Track You | None | None |
+| Data Linked to You | None | None (unless you call `setUserIdentifier`, see below) |
+
+ATT (`NSUserTrackingUsageDescription`, the tracking prompt) is not needed: nothing is used for tracking.
+
+## Cohort identifier
 
 Cohort requires server approval for the app. In Cohort mode the SDK resolves the platform identifier lazily at first delivery (never Zero-ID, never in capture-only runs) and derives the cohort hash on the device:
 
@@ -19,21 +35,38 @@ An optional `setUserIdentifier(_:)` lets the app supply a cross-device identity;
 
 On first run in Cohort mode the SDK performs a one-time deletion of any legacy PeriscopIQ Keychain seed item (the removed random-install-value storage). The identifier source is not read after that — it is never re-created in Zero-ID.
 
-### Cohort identifiers in App Store disclosures
+### Cohort apps: add Device ID to your app manifest
 
-Cohort apps must declare the cohort identifier in their privacy-manifest and App Store disclosures as:
+The cohort hash is a pseudonymous, app-scoped device identifier, hashed on the device. Add this entry to your **app's** `PrivacyInfo.xcprivacy` (inside `NSPrivacyCollectedDataTypes`, alongside the Product Interaction entry that the SDK manifest already contributes):
 
-- **Identifiers → Device ID / User ID for Analytics** (the exact mapping is counsel’s call — proposed position, not final) — the cohort hash is a pseudonymous, app-scoped identifier, not linked to a person;
-- **Tracking:** **not used for tracking** — the cohort hash is not an advertising identifier and must not be declared as tracking;
-- purposes: App Functionality and Analytics (app performance).
+```xml
+<dict>
+    <key>NSPrivacyCollectedDataType</key>
+    <string>NSPrivacyCollectedDataTypeDeviceID</string>
+    <key>NSPrivacyCollectedDataTypeLinked</key>
+    <false/>
+    <key>NSPrivacyCollectedDataTypeTracking</key>
+    <false/>
+    <key>NSPrivacyCollectedDataTypePurposes</key>
+    <array>
+        <string>NSPrivacyCollectedDataTypePurposeAnalytics</string>
+    </array>
+</dict>
+```
 
-The actual `PrivacyInfo.xcprivacy` contents remain the app’s decision (tracked with the owner’s #116 work) — this document describes what a Cohort app must declare, not the manifest contents themselves.
+In App Store Connect answer Device ID → Analytics, not linked to the user's identity, not used for tracking.
+
+If the app calls `setUserIdentifier(_:)`, the answer changes: the hashed app-supplied identifier is a **User ID**. Whether it counts as linked to the user is the app's decision with counsel; update the manifest and the App Store answers to match.
 
 Opting into automatic version events is enabled in Cohort mode only. The SDK takes the last seen app version exclusively from a read-only host-supplied `VersionStore` — the host owns persistence (the SDK never writes it, and never stores a second Keychain item). The host is responsible for updating the store across launches. Only the coarse previous `major.minor` leaves the store as the update parameter. Zero-ID never emits `app.firstLaunchOfVersion` or `app.update`, even when a host store is supplied.
 
 The consent gate is gone. The collection kill switch is the per-app `preConsentCollection` option: `.anonymous` (default) sends normally; `.none` sends nothing until the app explicitly enables collection via `PeriscopIQ.enableCollection()`. The durable switch is host-owned — the SDK never persists it. Opt-out (`PeriscopIQ.optOut()`) stops all sending; the host owns the durable preference.
 
-For a Cohort integration, review the app’s privacy manifest and App Store disclosures with counsel. Cover the transmitted cohort hash and analytics data, their purposes and linkage, and any required-reason APIs used by host-owned persistence. Generate a fresh Xcode Privacy Report for that integration and reconcile it with the app’s actual behavior.
+Review the app's manifest and App Store answers with counsel, including any required-reason APIs used by host-owned persistence.
+
+## Manual validation
+
+Archive a sample app that integrates the package, open the archive and choose Generate Privacy Report in Xcode. Confirm the SDK manifest is included and the combined report matches the tables above. This step is manual and has not been run in CI.
 
 ## Platform verification
 

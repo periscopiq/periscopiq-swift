@@ -44,17 +44,35 @@ Tracking calls are synchronous and safe from any thread. Calls made before confi
 
 The SDK flushes at 25 events, every 30 seconds, and when it receives an Apple app-background notification. On macOS it flushes when the app resigns active status. UIKit hosts request a background task assertion. The background flush has a 10-second deadline and drops outstanding data on expiration. Call `await PeriscopIQ.flush()` to wait until current events are acknowledged or dropped. The queue holds up to 10 unsent batches and drops the oldest under pressure. Transient failures receive up to five attempts, and a 429 pauses all delivery for the server’s `Retry-After` window or the full backoff delay.
 
-Set `options.environment` to `.testflight` with a TestFlight ingest key for pre-release traffic. Production defaults to `ingest.periscopiq.com`. TestFlight defaults to `ingest.staging.periscopiq.com`. To target another deployment, set `options.endpoint` to its HTTPS `/v1/ingest` URL. Set `options.debug = true` or `options.environment = .debug` for local capture. Detected test harnesses also suppress delivery. Debug diagnostics use fixed messages and omit event data, request bodies, and keys.
+## Sessions
+
+By default the SDK emits a `session` event at the end of each volatile in-memory session — one per foreground period, ended by a 5-minute inactivity timeout, background notification, or explicit session end. Session state lives only in memory; it is never persisted or logged. Set `options.sessionsEnabled = false` to disable session delivery (useful while the host app is pending ingest support for session events).
+
+## Environment detection
+
+The `environment` option selects the wire-schema environment tag (`production` / `testflight` / `debug`). When it is `nil` (the default) the SDK detects it:
+
+- **DEBUG builds** — `.debug`
+- **Release builds on Apple platforms** — `.testflight` when `Bundle.main.appStoreReceiptURL` ends in `sandboxReceipt`, otherwise `.production`
+- **Linux** — `.production` (Linux builds never detect environments; they always send the configured tag)
+
+The environment is never inferred from device or network signals. DEBUG builds send tagged `debug` traffic by default; pass `options.debug = true` to suppress sending entirely (events are captured in memory and surfaced via debug logging only, with no network call). A run inside an XCTest/Swift Testing harness or a SwiftUI preview is suppressed by default on Apple platforms. The environment tag is never re-inferred between launches — it is resolved once, at configure time.
+
+## Debug and opt-out
+
+Debug builds and test runs can be suppressed without network access. `options.debug = true` captures events in memory and surfaces them via debug logging only. `options.debugLogging` (`nil` by default) enables or disables fixed diagnostic lines — on in DEBUG builds, off in release builds. Diagnostics never include the ingest key, request bodies, payloads or parameter values.
+
+`PeriscopIQ.optOut()` stops sending and discards buffered events for the current process. When an `OptOutStore` is installed via `options.optOutStore`, the preference is persisted through that host-owned hook at launch (loaded in `configure`) and on every `optOut`/`optIn` transition. Without a store, the choice is process-scoped only — reapply it at launch. `PeriscopIQ.optIn()` resumes sending. The host is responsible for persisting the choice (and for consent); the SDK itself never stores anything.
 
 ## Privacy modes
 
-- **Zero-ID** is the default. The SDK keeps events and opt-out state in memory, rounds generated timestamps down to whole minutes, and rejects explicit timestamps that fall between minutes. It never writes events or preferences to disk, UserDefaults, or Keychain. The context contains only platform, OS major version, device class, app version, and locale. The SDK drops events when required context is unavailable. Linux builds exercise the core with injected context. The production SDK drops Linux events because it cannot determine device class reliably.
-- **Cohort** requires server approval and is reserved for issue #117. This version rejects Cohort configuration.
+- **Zero-ID** is the default. The SDK keeps events and opt-out state in memory, rounds generated timestamps down to whole minutes, and rejects explicit timestamps that fall between minutes. It never writes events or preferences to disk, UserDefaults, or Keychain; the bundled `PrivacyInfo.xcprivacy` declares no tracking, no tracking domains, and no collected data types; the source check `scripts/check-zero-id-apis.sh` forbids UserDefaults/FileManager/Keychain/identifier and required-reason APIs in `Sources/`; and the Apple-only storage-monitor tests snapshot UserDefaults plus Library/Caches/tmp before/after a full SDK lifecycle. The context contains only platform, OS major version, device class, app version, and locale. The SDK drops events when required context is unavailable.
+- **Cohort** requires server approval and is reserved for issue #117. This version rejects Cohort configuration. See [docs/privacy-manifest.md](docs/privacy-manifest.md) for the on-device install-value guidance and the consent caveat before enabling Cohort mode.
 
-Call `PeriscopIQ.optOut()` to cancel delivery and discard buffered events for the current process. Call `PeriscopIQ.optIn()` to resume. If your app already manages consent, reapply its existing choice at launch before tracking. The Zero-ID no-write requirement takes precedence over the cross-SDK preference-persistence requirement.
+Call `PeriscopIQ.optOut()` to cancel delivery and discard buffered events for the current process. The Zero-ID no-write requirement takes precedence over the cross-SDK preference-persistence requirement: any persistence of the opt-out preference is the host app's choice, not the SDK's.
 
-The SDK can encode the shared session fixture in tests. Session delivery is pending ingest support because the checked-out server schema currently accepts only `view`, `feature`, `event`, and `value`.
+See [docs/privacy-manifest.md](docs/privacy-manifest.md) for the privacy manifest details and the manual owner step (Xcode Privacy Report).
 
 ## Verify locally
 
-Run `scripts/check-no-deps.sh`, `swift build`, and `swift test --parallel`. For Apple builds, run `xcodebuild -scheme PeriscopIQ -destination 'generic/platform=iOS' build` and repeat for tvOS, macOS, watchOS, and visionOS.
+Run `scripts/check-no-deps.sh`, `scripts/check-zero-id-apis.sh`, `swift build`, and `swift test --parallel`. For Apple builds, run `xcodebuild -scheme PeriscopIQ -destination 'generic/platform=iOS' build` and repeat for tvOS, macOS, watchOS, and visionOS.

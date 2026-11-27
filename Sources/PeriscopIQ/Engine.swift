@@ -19,10 +19,12 @@ final class Engine: Sendable {
         var jitter: @Sendable (TimeInterval) -> TimeInterval = { .random(in: 0...$0) }
         var diagnostic: @Sendable (String) -> Void = { print("[PeriscopIQ] " + $0) }
         var context: @Sendable () async -> ContextInfo? = { await PlatformContext.collect() }
-        var testHarness = PlatformContext.isTestHarness
-        // The checked-out ingest schema still excludes session events. Keep the
-        // lifecycle and encoder testable until ingest accepts the shared fixture.
-        var sessionsEnabled = false
+        /// Probe for environment/preview/test-harness detection. Defaults to
+        /// the platform-appropriate default probe.
+        var environmentProbe: (any EnvironmentProbe)? = nil
+        /// Internal persistence seams. The Zero-ID path never invokes any of
+        /// them; tests inject recorders to prove that.
+        var seams: PersistenceSeams? = nil
     }
 
     private let mailbox = Mailbox()
@@ -45,8 +47,14 @@ final class Engine: Sendable {
 
     deinit { mailbox.finish() }
 
+    private func probe() -> any EnvironmentProbe {
+        dependencies.environmentProbe ?? DefaultEnvironmentProbe()
+    }
+
     func configure(appID: String, ingestKey: String, options: Options) {
-        mailbox.submit(.configure(Config(appID: appID, ingestKey: ingestKey, options: options)))
+        var resolved = options
+        if resolved.environment == nil { resolved.environment = probe().environment() }
+        mailbox.submit(.configure(Config(appID: appID, ingestKey: ingestKey, options: resolved)))
     }
 
     func track(_ type: EventType, _ name: String, ts: Int64?, params: [String: ParamValue]?, value: Double? = nil, unit: String? = nil) {
@@ -215,8 +223,32 @@ private actor Pipeline {
         self.mailbox = mailbox
     }
 
+    private var probe: any EnvironmentProbe {
+        dependencies.environmentProbe ?? DefaultEnvironmentProbe()
+    }
+
     private var captureOnly: Bool {
-        dependencies.testHarness || config?.options.debug == true || config?.options.environment == .debug
+        probe.testHarness() || probe.isPreview() || config?.options.debug == true
+    }
+
+    private var sessionsEnabled: Bool {
+        config?.options.sessionsEnabled ?? true
+    }
+
+    private var debugLoggingEnabled: Bool {
+        guard let config else {
+            #if DEBUG
+            return true
+            #else
+            return false
+            #endif
+        }
+        return config.options.resolvedDebugLogging
+    }
+
+    private func log(_ message: String) {
+        guard debugLoggingEnabled else { return }
+        dependencies.diagnostic(message)
     }
 
     func process(_ command: Command) async {
@@ -227,7 +259,7 @@ private actor Pipeline {
             track(event)
         case .invalid(let code):
             if config == nil {
-                dependencies.diagnostic("Event dropped before configuration.")
+                log("Event dropped before configuration.")
             } else {
                 log("Event dropped (" + code + ").")
             }
@@ -248,12 +280,14 @@ private actor Pipeline {
             cancelFlush(ticket)
         case .foreground:
             endSession()
-            if dependencies.sessionsEnabled, config != nil, !optedOut, !stopped { startSession() }
+            if sessionsEnabled, config != nil, !optedOut, !stopped { startSession() }
         case .optOut:
             optedOut = true
             discard()
+            config?.options.optOutStore?.save(true)
         case .optIn(let revision):
             optedOut = false
+            config?.options.optOutStore?.save(false)
             mailbox.allowSending(at: revision)
             sendNext()
         }
@@ -264,20 +298,25 @@ private actor Pipeline {
         // terminal ingest response. An invalid initial call may be corrected.
         guard self.config == nil else { return }
         guard let config else {
-            dependencies.diagnostic("Configuration rejected.")
+            log("Configuration rejected.")
             return
         }
-        if dependencies.testHarness || config.options.debug || config.options.environment == .debug {
+        // Apply the host-persisted opt-out preference at launch.
+        if config.options.optOutStore?.load() == true {
+            optedOut = true
+            discard()
+        }
+        if captureOnly {
             self.config = config
             return
         }
         guard let context = await dependencies.context(),
               let encoder = try? BatchEncoder(
-                appID: config.appID, environment: config.options.environment,
+                appID: config.appID, environment: config.options.environment!,
                 privacyMode: config.options.privacyMode, context: context
               )
         else {
-            dependencies.diagnostic("Configuration rejected.")
+            log("Configuration rejected.")
             return
         }
         self.config = config
@@ -294,11 +333,11 @@ private actor Pipeline {
 
     private func track(_ event: WireEvent) {
         guard config != nil else {
-            dependencies.diagnostic("Event dropped before configuration.")
+            log("Event dropped before configuration.")
             return
         }
         guard !optedOut, !stopped else { return }
-        if dependencies.sessionsEnabled {
+        if sessionsEnabled {
             if session == nil { startSession() } else { resetInactivityTimer() }
             session?.record(event)
         }
@@ -306,10 +345,12 @@ private actor Pipeline {
     }
 
     private func capture(_ event: WireEvent) {
+        // Nothing may be buffered or sent while opted out or stopped.
+        guard !optedOut, !stopped else { return }
         if captureOnly {
             if debugEvents.count == 100 { debugEvents.removeFirst() }
             debugEvents.append(event)
-            dependencies.diagnostic("Event captured locally.")
+            log("Event captured locally.")
             return
         }
         guard let encoder, let data = try? eventEncoder.encode(event),
@@ -388,7 +429,7 @@ private actor Pipeline {
         case 202:
             break
         case 401:
-            dependencies.diagnostic("Ingest rejected the key (401). Sending stopped.")
+            log("Ingest rejected the key (401). Sending stopped.")
             stopped = true
             discard()
         case 413:
@@ -519,13 +560,5 @@ private actor Pipeline {
             session = nil
             if let event = summary.event(endingAt: dependencies.now()) { capture(event) }
         }
-    }
-
-    private func log(_ message: String) {
-        #if DEBUG
-        dependencies.diagnostic(message)
-        #else
-        if captureOnly { dependencies.diagnostic(message) }
-        #endif
     }
 }

@@ -22,12 +22,12 @@ public enum PrivacyMode: Sendable, Equatable {
 }
 
 /// Environment tagging per the wire schema (privacy spec §4a).
-public enum Environment: Sendable, Equatable {
+public enum Environment: Sendable, Equatable, Hashable {
     /// Production traffic.
     case production
     /// TestFlight traffic, reported separately from production.
     case testflight
-    /// Development traffic, captured locally.
+    /// Development traffic, captured locally or sent tagged as debug.
     case debug
 
     /// Wire-schema value.
@@ -53,17 +53,49 @@ public struct Options: Sendable {
     /// `https://ingest.staging.periscopiq.com/v1/ingest` for testflight/debug).
     /// Overrides must be HTTPS URLs ending at `/v1/ingest`.
     public var endpoint: URL? = nil
-    /// Environment tag. Defaults to `.production`.
-    public var environment: Environment = .production
+    /// Environment tag.
+    ///
+    /// When `nil` (the default), the environment is detected: DEBUG builds
+    /// report `.debug`; release builds on Apple platforms read the App Store
+    /// receipt and report `.testflight` for a `sandboxReceipt` bundle or
+    /// `.production` otherwise; Linux builds report `.production`. The
+    /// environment is never inferred from device or network signals.
+    public var environment: Environment? = nil
     /// Maximum number of events per batch (1–100). Defaults to 25.
     public var batchSize: Int = 25
     /// Flush interval in seconds (1–600). Defaults to 30.
     public var flushIntervalSeconds: Int = 30
     /// When `true`, events are captured in memory and surfaced via debug
-    /// logging only — no network call is ever made.
+    /// logging only — no network call is ever made. Defaults to `false`.
     public var debug: Bool = false
+    /// Explicit debug-logging switch for fixed diagnostic lines.
+    /// `nil` (the default) means logging is on in DEBUG builds and off in
+    /// release builds. Diagnostics never include the ingest key, request
+    /// bodies, payloads or parameter values.
+    public var debugLogging: Bool? = nil
+    /// When `true` (the default), the SDK emits `session` events at the end
+    /// of each volatile in-memory session. Disable with `false` to keep the
+    /// SDK in pre-session-detection mode.
+    public var sessionsEnabled: Bool = true
+    /// Host-owned persistence for the opt-out preference (see ``OptOutStore``).
+    /// The SDK itself never stores anything. When `nil`, opt-out is
+    /// process-scoped only.
+    public var optOutStore: (any OptOutStore)? = nil
+
     /// Creates options with the documented defaults.
     public init() {}
+}
+
+extension Options {
+    /// Resolved debug-logging switch.
+    var resolvedDebugLogging: Bool {
+        if let value = debugLogging { return value }
+        #if DEBUG
+        return true
+        #else
+        return false
+        #endif
+    }
 }
 
 /// Options for `view` / `feature` / `event` calls.
@@ -127,6 +159,9 @@ enum EventType: Sendable, Equatable {
 }
 
 /// Configuration used by the ordered in-memory pipeline.
+///
+/// `options.environment` is always resolved before `Config` is created —
+/// `nil` only exists at the public API boundary.
 struct Config: Sendable {
     let appID: String
     let ingestKey: String
@@ -136,13 +171,15 @@ struct Config: Sendable {
     init?(appID: String, ingestKey: String, options: Options) {
         guard BatchValidator.matches(BatchValidator.appIDRegex, appID),
               options.privacyMode == .zeroId,
+              options.environment != nil,
               (1...100).contains(options.batchSize),
               (1...600).contains(options.flushIntervalSeconds),
               !ingestKey.isEmpty,
               ingestKey.utf8.allSatisfy({ (0x21...0x7E).contains($0) })
         else { return nil }
 
-        let origin = options.environment == .production
+        let environment = options.environment!
+        let origin = environment == .production
             ? "https://ingest.periscopiq.com" : "https://ingest.staging.periscopiq.com"
         let endpoint = options.endpoint ?? URL(string: origin + "/v1/ingest")!
         guard endpoint.scheme?.lowercased() == "https",

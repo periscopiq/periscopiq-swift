@@ -20,6 +20,10 @@ jobs:
         run: |
           source ~/.local/share/swiftly/env.sh
           scripts/check-no-deps.sh
+      - name: Zero-ID API check
+        run: |
+          source ~/.local/share/swiftly/env.sh
+          scripts/check-zero-id-apis.sh
       - name: Build
         run: |
           source ~/.local/share/swiftly/env.sh

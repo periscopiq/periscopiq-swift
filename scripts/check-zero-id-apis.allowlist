@@ -1,0 +1,4 @@
+# Zero-ID mode forbids required-reason APIs everywhere today.
+# Add one repository-relative path per line (e.g.
+# Sources/PeriscopIQ/SomeRequiredReasonConsumer.swift) to exempt a file.
+# Lines beginning with '#' are ignored.

@@ -20,7 +20,10 @@ let package = Package(
     targets: [
         .target(
             name: "PeriscopIQ",
-            path: "Sources/PeriscopIQ"
+            path: "Sources/PeriscopIQ",
+            resources: [
+                .copy("PrivacyInfo.xcprivacy")
+            ]
         ),
         .testTarget(
             name: "PeriscopIQTests",

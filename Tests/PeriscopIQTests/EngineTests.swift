@@ -220,17 +220,29 @@ struct EngineTests {
         for index in 0..<96 { #expect(names.contains(.string("event_\(index)"))) }
     }
 
-    @Test(arguments: [0, 1, 2])
+    @Test(arguments: [0, 2])
     func debugAndTestHarnessCaptureWithoutSending(mode: Int) async {
         var options = Options()
         options.debug = mode == 0
-        options.environment = mode == 1 ? .debug : .production
         let test = TestEngine(batchSize: 1, options: options, testHarness: mode == 2)
         test.track("sensitive_event")
         test.track("INVALID")
         await test.engine.flush()
         #expect(await test.transport.requests.isEmpty)
         #expect(test.diagnostics.all == ["Event captured locally.", "Event dropped (E_NAME_GRAMMAR)."])
+    }
+
+    @Test func debugEnvironmentSendsTaggedDebugTraffic() async throws {
+        var options = Options()
+        options.environment = .debug
+        let test = TestEngine(batchSize: 1, options: options)
+        test.track("sensitive_event")
+        await test.engine.flush()
+        let requests = await test.transport.requests
+        try #require(requests.count == 1)
+        let envelope = try JSONDecoder().decode([String: JSONValue].self, from: requests[0].body)
+        #expect(envelope["env"] == .string("debug"))
+        #expect(try events(in: requests).first?["name"] == .string("sensitive_event"))
     }
 
     @Test func byteLimitSplitsBatchesEvenBelowCountLimit() async throws {

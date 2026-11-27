@@ -102,6 +102,25 @@ final class Diagnostics: @unchecked Sendable {
     var all: [String] { lock.withLock { lines } }
 }
 
+/// Test-injectable probe. Tests that need a concrete environment/preview/
+/// harness branch pass one explicitly; the fixture-driven tests use the
+/// default (production-tagged, not in a harness).
+final class TestProbe: EnvironmentProbe, @unchecked Sendable {
+    let tag: Environment
+    let harness: Bool
+    let preview: Bool
+
+    init(tag: Environment = .production, isTestHarness: Bool = false, isPreview: Bool = false) {
+        self.tag = tag
+        self.harness = isTestHarness
+        self.preview = isPreview
+    }
+
+    func environment() -> Environment { tag }
+    func testHarness() -> Bool { harness }
+    func isPreview() -> Bool { preview }
+}
+
 struct TestEngine {
     static let appID = "app_test000000000000000000000000"
     static let ingestKey = "pq_ing_production_000000000000000000000000"
@@ -114,7 +133,9 @@ struct TestEngine {
 
     init(
         batchSize: Int = 25, options: Options = Options(), script: [MockTransport.Step] = [],
-        configure: Bool = true, testHarness: Bool = false, sessionsEnabled: Bool = false,
+        configure: Bool = true, testHarness: Bool = false, sessionsEnabled: Bool = true,
+        probe: (any EnvironmentProbe)? = nil, seams: PersistenceSeams? = nil,
+        optOutStore: (any OptOutStore)? = nil,
         now: @escaping @Sendable () -> Date = { Date(timeIntervalSince1970: 1_764_145_273) }
     ) {
         let transport = MockTransport(script)
@@ -124,6 +145,11 @@ struct TestEngine {
         self.timers = timers
         self.diagnostics = diagnostics
 
+        var resolvedOptions = options
+        resolvedOptions.batchSize = batchSize
+        resolvedOptions.sessionsEnabled = sessionsEnabled
+        if optOutStore != nil { resolvedOptions.optOutStore = optOutStore }
+
         var dependencies = Engine.Dependencies()
         dependencies.transport = transport
         dependencies.sleep = { try await timers.sleep($0, $1) }
@@ -131,20 +157,58 @@ struct TestEngine {
         dependencies.context = { Self.context }
         dependencies.jitter = { $0 / 2 }
         dependencies.diagnostic = { diagnostics.append($0) }
-        dependencies.testHarness = testHarness
-        dependencies.sessionsEnabled = sessionsEnabled
+        dependencies.environmentProbe = probe ?? TestProbe(isTestHarness: testHarness)
+        dependencies.seams = seams
         engine = Engine(dependencies: dependencies)
 
         if configure {
-            var options = options
-            options.batchSize = batchSize
-            engine.configure(appID: Self.appID, ingestKey: Self.ingestKey, options: options)
+            engine.configure(appID: Self.appID, ingestKey: Self.ingestKey, options: resolvedOptions)
         }
     }
 
     func track(_ name: String, params: [String: ParamValue]? = nil) {
         engine.track(.event, name, ts: nil, params: params)
     }
+}
+
+/// A seam recorder for the storage-monitor tests.
+final class RecordingSeam: DefaultsSeam, SecuredSeam, FileSeam, @unchecked Sendable {
+    private let lock = NSLock()
+    private(set) var calls: [String] = []
+
+    private func record(_ name: String) {
+        lock.withLock { calls.append(name) }
+    }
+
+    func setValue(_ value: Bool, forKey key: String) { record("defaults.setValue") }
+    func value(forKey key: String) -> Bool { record("defaults.value"); return false }
+
+    func storeData(_ data: Data, forKey key: String) throws { record("secured.storeData") }
+    func data(forKey key: String) -> Data? { record("secured.data"); return nil }
+
+    func writeData(_ data: Data, to destination: URL) throws { record("files.writeData") }
+    func data(from source: URL) throws -> Data { record("files.data"); return Data() }
+
+    var allCalls: [String] { lock.withLock { calls } }
+}
+
+/// Opt-out store recorder used by opt-out tests.
+final class RecordingOptOutStore: OptOutStore, @unchecked Sendable {
+    private let lock = NSLock()
+    private(set) var saveCalls: [Bool] = []
+    var loadValue: Bool
+
+    init(loadValue: Bool = false) { self.loadValue = loadValue }
+
+    func load() -> Bool {
+        lock.withLock { return loadValue }
+    }
+
+    func save(_ optedOut: Bool) {
+        lock.withLock { saveCalls.append(optedOut) }
+    }
+
+    var saves: [Bool] { lock.withLock { saveCalls } }
 }
 
 func eventually(_ predicate: () async -> Bool) async -> Bool {

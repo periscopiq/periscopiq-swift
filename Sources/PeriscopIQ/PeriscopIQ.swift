@@ -26,7 +26,13 @@ public enum PeriscopIQ {
     /// - Parameters:
     ///   - appID: The PeriscopIQ app ID beginning with `app_`.
     ///   - ingestKey: The write-only ingest key for the app and environment.
-    ///   - options: Privacy, delivery, and environment settings.
+    ///   - options: Privacy, delivery, environment, and debug settings.
+    ///
+    /// When `options.environment` is `nil` (the default), the environment is
+    /// detected — DEBUG builds report `.debug`; release builds on Apple
+    /// platforms read the App Store receipt and report `.testflight` for a
+    /// `sandboxReceipt` bundle or `.production` otherwise; Linux builds
+    /// report `.production`.
     ///
     /// Invalid initial configuration leaves the SDK unconfigured and emits
     /// a fixed diagnostic. The first successful configuration is used
@@ -71,12 +77,18 @@ public enum PeriscopIQ {
     }
 
     /// Stops sending and discards buffered events for this process.
-    /// Zero-ID stores this choice in memory. Reapply an existing choice at launch.
+    ///
+    /// When the configured store is installed, the preference is persisted
+    /// through it. Without a store the choice is process-scoped only —
+    /// reapply an existing choice at launch (e.g. by installing a store).
     public static func optOut() {
         Engine.shared.optOut()
     }
 
     /// Resumes tracking after an opt-out.
+    ///
+    /// When the configured store is installed, the preference is persisted
+    /// through it.
     public static func optIn() {
         Engine.shared.optIn()
     }

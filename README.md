@@ -46,24 +46,28 @@ Tracking calls are synchronous and safe from any thread. Calls made before confi
 
 **Number conventions:** send durations in **seconds** (unit `s` — integers cover up to ~194 days; fractions such as `0.25` give sub-second precision), not milliseconds, which fail the 2^24 integer ceiling after ~4.6 hours. Send sizes in `kb` or `mb`, and money in minor units only when it stays below 2^24 (otherwise major units with fractions).
 
-The SDK flushes at 25 events, every 30 seconds, and when it receives an Apple app-background notification. On macOS it flushes when the app resigns active status. UIKit hosts request a background task assertion. The background flush has a 10-second deadline and drops outstanding data on expiration. Call `await PeriscopIQ.flush()` to wait until current events are acknowledged or dropped. The queue holds up to 10 unsent batches and drops the oldest under pressure. Transient failures receive up to five attempts, and a 429 pauses all delivery for the server’s `Retry-After` window or the full backoff delay.
+The SDK flushes at 25 events, every 30 seconds, and when it receives an app-background / visibility-hide transition. UIKit hosts request a background task assertion first — the session end and the flush are submitted as one ordered operation, and the assertion is dropped if no execution time is granted. The background flush has a 10-second deadline; on expiration only the batches that flush covered are dropped — later foreground events and the new session survive. On macOS it flushes when the app hides or becomes occluded (not on focus loss). Call `await PeriscopIQ.flush()` to wait until current events are acknowledged or dropped. The queue holds up to 10 unsent batches and drops the oldest under pressure. Transient failures receive up to five attempts, and a 429 pauses all delivery for the server’s `Retry-After` window or the full backoff delay.
 
 ## Sessions and configuration counts
 
 The SDK starts a session when the app reaches the foreground. Custom tracking can start a session at launch or after inactivity. A foreground transition ends an existing session. Backgrounding and five minutes without a `view`, `feature`, `event`, or `value` call also end it. A normal session end queues one `session` event with duration and view-count buckets and up to 20 distinct feature names. A crash or force quit loses the in-memory state. An explicit flush leaves the current session open. To disable session summaries, set `options.sessionsEnabled = false`.
 
+All timestamps — wire timestamps, session boundaries and the session duration bucket — are stamped at ingress, when the call is made, not at pipeline-processing time, so a backlog never shifts a session boundary. Duration buckets use monotonic elapsed time (never the wall clock), and the inactivity expiration is serialized in the command queue with the rest of the commands, so a track call submitted before the cutoff is processed before the expiration that would end its session.
+
 Use `info` for configuration values such as a theme or a feature flag. The first valid value for each name wins for the session, even across flushes. Use a Boolean or a predefined token matching `^[a-z0-9][a-z0-9_.-]{0,31}$`. Invalid values are dropped with `E_INFO_VALUE` in debug diagnostics. Info calls leave the inactivity timer of an existing session alone.
+
+At most **100 distinct info names** are admitted per session. A further distinct name is dropped with the fixed diagnostic `Info dropped (admission cap reached).`; the dedup set itself is bounded for the session's lifetime. Malformed calls are diagnostics, not tracking events, and never consume the 1,000-command mailbox budget that valid tracking commands share.
 
 ## Automatic lifecycle events
 
 | Event | Default | When it runs |
 | --- | --- | --- |
-| `app.launch` | On | `cold` at startup and `warm` on each return after an observed background transition |
+| `app.launch` | On | `cold` once per process start (at configuration time) |
 | `app.foreground` | On | When the app reaches the foreground, including a fresh startup |
 | `app.firstLaunchOfVersion` | Off | First observed launch of the current version |
 | `app.update` | Off | A launch with a different last-seen version, with the previous `major.minor` as `fromVersion` |
 
-Set the corresponding flag in `options.automaticEvents` to enable or disable an event. The `app.*` namespace is reserved for the SDK. On Apple platforms the SDK uses app lifecycle notifications, with an active-state check for apps that configure after activation. On macOS, app activation and deactivation form the lifecycle boundaries. A new process starts cold when the SDK has no prior lifecycle observation.
+Set the corresponding flag in `options.automaticEvents` to enable or disable an event. The `app.*` namespace is reserved for the SDK. On Apple platforms the SDK uses app lifecycle notifications, with an active-state check for apps that configure after activation. On macOS, hide and occlusion transitions — not focus loss — form the lifecycle boundaries, and the active-state check reads the visibility state. A new process starts cold when the SDK has no prior lifecycle observation.
 
 Version events are emitted in Cohort mode only. In Cohort, the SDK takes version history only from a host-owned read-only `VersionStore` (the host owns persistence; the SDK never writes it). Zero-ID never emits `app.firstLaunchOfVersion` or `app.update`, even when a host store is supplied. Only the coarse previous version leaves the store as an event parameter. The host is responsible for updating the store across launches.
 

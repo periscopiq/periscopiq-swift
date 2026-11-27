@@ -1,9 +1,60 @@
 import Foundation
 import Testing
+#if canImport(AppKit)
+import AppKit
+#endif
 @testable import PeriscopIQ
 
 @Suite(.timeLimit(.minutes(1)))
 struct LifecycleTests {
+    @Test func appLaunchIsEmittedOncePerProcessAtConfigure() async throws {
+        // Launch once; each foreground transition emits app.foreground; a background
+        // ends the session but never re-emits app.launch.
+        let test = TestEngine(sessionsEnabled: false, automaticEvents: AutomaticEvents())
+        test.engine.foreground()
+        test.engine.background()
+        test.engine.foreground()
+        await test.engine.flush()
+        let tracked = try events(in: await test.transport.requests)
+        #expect(tracked.map { $0["name"] } == [.string("app.launch"), .string("app.foreground"), .string("app.foreground")])
+        #expect(tracked.first?["params"] == .object(["launch": .string("cold")]))
+    }
+
+    @Test func foregroundStartsSessionHideEndsItAndForegroundReturnStartsAgain() async throws {
+        // Activation starts a session, hide ends it, foreground return starts a new one.
+        let test = TestEngine(sessionsEnabled: true, automaticEvents: AutomaticEvents())
+        test.engine.foreground()
+        test.track("activation_event")
+        await test.engine.flush()
+        test.engine.background()
+        await test.engine.flush(background: true)
+        test.engine.foreground()
+        test.track("return_event")
+        await test.engine.flush()
+        let requests = await test.transport.requests
+        let events = try events(in: requests)
+        let names = events.map { $0["name"] }
+        #expect(names == [
+            .string("app.launch"), .string("app.foreground"), .string("activation_event"),
+            nil, .string("app.foreground"), .string("return_event")
+        ])
+        let sessionTypes = events.map { $0["type"] }
+        #expect(sessionTypes.filter { $0 == .string("session") }.count == 1)
+    }
+
+    #if canImport(AppKit)
+    @Test func macOSLifecycleUsesHideAndOcclusionNotFocusLoss() {
+        // Session boundaries follow hide/occlusion, not focus loss.
+        #expect(!Lifecycle.backgroundNotifications.contains(NSApplication.didResignActiveNotification))
+        #expect(!Lifecycle.foregroundNotifications.contains(NSApplication.didResignActiveNotification))
+        #expect(!Lifecycle.foregroundNotifications.contains(NSApplication.didBecomeActiveNotification))
+        #expect(Lifecycle.backgroundNotifications.contains(NSApplication.didHideNotification))
+        #expect(Lifecycle.backgroundNotifications.contains(NSApplication.didChangeOcclusionStateNotification))
+        #expect(Lifecycle.foregroundNotifications.contains(NSApplication.didUnhideNotification))
+        #expect(Lifecycle.foregroundNotifications.contains(NSApplication.didChangeOcclusionStateNotification))
+    }
+    #endif
+
     @Test func freshIntegrationDeliversColdLaunchAndForegroundWithoutCustomEvents() async throws {
         let test = TestEngine(automaticEvents: AutomaticEvents())
         test.engine.foreground()
@@ -41,7 +92,8 @@ struct LifecycleTests {
         } }, by: { $0 }).mapValues(\.count)
         #expect(counts[disabled] == nil)
         #expect(counts.count == 3)
-        #expect(counts["app.launch"] ?? 0 == (automaticEvents.launch ? 2 : 0))
+        // app.launch is emitted once per process start (at configure) — never per foreground.
+        #expect(counts["app.launch"] ?? 0 == (automaticEvents.launch ? 1 : 0))
         #expect(counts["app.foreground"] ?? 0 == (automaticEvents.foreground ? 2 : 0))
         // The host store is read-only; it is never written through any path.
         #expect(store.lastSeenVersion() == "1.2.1")

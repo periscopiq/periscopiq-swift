@@ -210,18 +210,18 @@ enum BatchValidator {
         switch obj["name"] {
         case .string(let s):
             if s.isEmpty || s.utf16.count > 64 {
-                errors.append(BatchIssue(code: "E_SDK", path: "sdk.name"))
+                errors.append(BatchIssue(code: "E_SDK", path: "sdk"))
             }
         default:
-            errors.append(BatchIssue(code: "E_SDK", path: "sdk.name"))
+            errors.append(BatchIssue(code: "E_SDK", path: "sdk"))
         }
         switch obj["version"] {
         case .string(let s):
             if !matches(semverRegex, s) {
-                errors.append(BatchIssue(code: "E_SDK", path: "sdk.version"))
+                errors.append(BatchIssue(code: "E_SDK", path: "sdk"))
             }
         default:
-            errors.append(BatchIssue(code: "E_SDK", path: "sdk.version"))
+            errors.append(BatchIssue(code: "E_SDK", path: "sdk"))
         }
     }
 
@@ -242,35 +242,35 @@ enum BatchValidator {
         case .string(let s) where platformValues.contains(s):
             break
         default:
-            errors.append(BatchIssue(code: "E_CONTEXT", path: "context.platform"))
+            errors.append(BatchIssue(code: "E_CONTEXT", path: "context"))
         }
         // osMajor — required, integer >= 0
         switch jsonInt(obj["osMajor"]) {
         case .some(let n) where n >= 0:
             break
         default:
-            errors.append(BatchIssue(code: "E_CONTEXT", path: "context.osMajor"))
+            errors.append(BatchIssue(code: "E_CONTEXT", path: "context"))
         }
         // deviceClass — required
         switch obj["deviceClass"] {
         case .string(let s) where deviceClassValues.contains(s):
             break
         default:
-            errors.append(BatchIssue(code: "E_CONTEXT", path: "context.deviceClass"))
+            errors.append(BatchIssue(code: "E_CONTEXT", path: "context"))
         }
         // appVersion — required, semver
         switch obj["appVersion"] {
         case .string(let s) where matches(semverRegex, s):
             break
         default:
-            errors.append(BatchIssue(code: "E_CONTEXT", path: "context.appVersion"))
+            errors.append(BatchIssue(code: "E_CONTEXT", path: "context"))
         }
         // locale — required, pattern
         switch obj["locale"] {
         case .string(let s) where matches(localeRegex, s):
             break
         default:
-            errors.append(BatchIssue(code: "E_CONTEXT", path: "context.locale"))
+            errors.append(BatchIssue(code: "E_CONTEXT", path: "context"))
         }
     }
 
@@ -452,37 +452,40 @@ enum BatchValidator {
             errors.append(BatchIssue(code: "E_UNKNOWN_FIELD", path: path))
         }
         if jsonInt(obj["ts"]) == nil {
-            errors.append(BatchIssue(code: "E_TS_PRECISION", path: path))
+            errors.append(BatchIssue(code: "E_TS_PRECISION", path: "\(path).ts"))
         }
         let durations: [JSONValue] = ["lt10s", "10-30s", "30s-1m", "1-3m", "3-10m", "10-30m", "30m+"].map(JSONValue.string)
         let views: [JSONValue] = ["0", "1", "2-3", "4-6", "7-10", "11-20", "21+"].map(JSONValue.string)
-        if !durations.contains(obj["durationBucket"] ?? .null) || !views.contains(obj["viewsBucket"] ?? .null) {
-            errors.append(BatchIssue(code: "E_SESSION_BUCKET", path: path))
+        if !durations.contains(obj["durationBucket"] ?? .null) {
+            errors.append(BatchIssue(code: "E_SESSION_BUCKET", path: "\(path).durationBucket"))
+        }
+        if !views.contains(obj["viewsBucket"] ?? .null) {
+            errors.append(BatchIssue(code: "E_SESSION_BUCKET", path: "\(path).viewsBucket"))
         }
         if let features = obj["features"] {
             if case .array(let names) = features {
                 if names.count > 20 {
-                    errors.append(BatchIssue(code: "E_TOO_MANY_FEATURES", path: path))
+                    errors.append(BatchIssue(code: "E_TOO_MANY_FEATURES", path: "\(path).features"))
                 }
                 if names.contains(where: { name in
                     guard case .string(let text) = name else { return true }
                     return !matches(nameRegex, text)
                 }) {
-                    errors.append(BatchIssue(code: "E_FEATURE_GRAMMAR", path: path))
+                    errors.append(BatchIssue(code: "E_FEATURE_GRAMMAR", path: "\(path).features"))
                 }
             } else {
-                errors.append(BatchIssue(code: "E_FEATURE_GRAMMAR", path: path))
+                errors.append(BatchIssue(code: "E_FEATURE_GRAMMAR", path: "\(path).features"))
             }
         }
         if let hash = obj["cohortHash"], !matches(cohortHashRegex, asStringAllowed(hash) ?? "") {
-            errors.append(BatchIssue(code: "E_COHORT_FIELD_FORMAT", path: path))
+            errors.append(BatchIssue(code: "E_COHORT_FIELD_FORMAT", path: "\(path).cohortHash"))
         }
     }
 
     private static func validateParams(_ value: JSONValue?, path: String, errors: inout [BatchIssue]) {
         guard let value else { return }
         guard case let .object(params) = value else {
-            errors.append(BatchIssue(code: "E_PARAM_VALUE", path: "\(path).params"))
+            errors.append(BatchIssue(code: "E_PARAM_KEY", path: "\(path).params"))
             return
         }
         if params.count > 10 {

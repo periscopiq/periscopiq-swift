@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(CryptoKit)
+import CryptoKit
+#endif
 import Testing
 @testable import PeriscopIQ
 
@@ -33,9 +36,21 @@ struct CohortTests {
             let message = Data((vector.identifier + vector.clientSalt).utf8)
             let selfContained = SelfContainedSHA256.hash(message)
             #expect(selfContained.map { String(format: "%02x", $0) }.joined() == vector.cohortHash)
+            #if canImport(CryptoKit)
+            // The Apple-platform entry point must equal the self-contained one.
             #expect(SHA256.hash(message) == selfContained)
+            #endif
         }
     }
+
+    #if canImport(CryptoKit)
+    @Test func applePlatformEntryPointIsCryptoKitBacked() {
+        // Regression: on Apple platforms the public entry point is the CryptoKit one —
+        // not the self-contained fallback.
+        let message = Data((Self.vectors[0].identifier + Self.vectors[0].clientSalt).utf8)
+        #expect(SHA256.hash(message) == Data(CryptoKit.SHA256.hash(data: message)))
+    }
+    #endif
 
     @Test func selfContainedSHA256MatchesAnIndependentThreeBlockVector() {
         let message = Data(repeating: 0xab, count: 168)

@@ -86,6 +86,9 @@ public enum PeriscopIQ {
     /// The first valid value wins. Values must be Boolean flags or predefined tokens
     /// matching `^[a-z0-9][a-z0-9_.-]{0,31}$`. Invalid values are dropped with a fixed
     /// diagnostic when debug logging is enabled. Deduplication takes place in memory.
+    ///
+    /// At most 100 distinct info names are admitted per session; further distinct names
+    /// are dropped with a fixed diagnostic (see `SessionSummary` and the README).
     public static func info(_ name: String, _ value: InfoValue, options: InfoOptions? = nil) {
         Engine.shared.info(name, value, ts: options?.ts)
     }
@@ -141,8 +144,10 @@ public enum PeriscopIQ {
 
 }
 
-/// Detects only platform metadata and test harness markers. The configured
-/// environment is independent of these markers.
+extension Engine {
+    static let shared = Engine()
+}
+
 enum PlatformContext {
     static var isTestHarness: Bool {
         let process = ProcessInfo.processInfo
@@ -203,79 +208,128 @@ enum PlatformContext {
     #endif
 }
 
-private enum Lifecycle {
+enum Lifecycle {
+    /// The notifications whose appearance means the app left the foreground.
+    static var backgroundNotifications: [Notification.Name] {
+        #if os(watchOS) && canImport(WatchKit)
+        return [WKApplication.didEnterBackgroundNotification]
+        #elseif canImport(UIKit)
+        return [UIApplication.didEnterBackgroundNotification]
+        #elseif canImport(AppKit)
+        // Hide and occlusion drive session boundaries on macOS — never focus loss.
+        return [NSApplication.didHideNotification, NSApplication.didChangeOcclusionStateNotification]
+        #else
+        return []
+        #endif
+    }
+
+    /// The notifications whose appearance means the app reached the foreground.
+    static var foregroundNotifications: [Notification.Name] {
+        #if os(watchOS) && canImport(WatchKit)
+        return [WKApplication.didBecomeActiveNotification]
+        #elseif canImport(UIKit)
+        return [UIApplication.didBecomeActiveNotification]
+        #elseif canImport(AppKit)
+        return [NSApplication.didUnhideNotification, NSApplication.didChangeOcclusionStateNotification]
+        #else
+        return []
+        #endif
+    }
+
+    /// Whether the app is currently in the foreground. macOS reads the visibility
+    /// state (hide/occlusion), not focus loss: an app that loses focus but stays
+    /// visible keeps its session.
+    @MainActor
+    static func isActive() -> Bool {
+        #if os(watchOS) && canImport(WatchKit)
+        return WKApplication.shared().applicationState == .active
+        #elseif canImport(UIKit)
+        return UIApplication.shared.applicationState == .active
+        #elseif canImport(AppKit)
+        return (NSApp?.isHidden == false) && (NSApp?.occlusionState.contains(.visible) == true)
+        #else
+        return false
+        #endif
+    }
+
     static func install() {
         _ = observers
         #if (os(watchOS) && canImport(WatchKit)) || canImport(UIKit) || canImport(AppKit)
         Task { @MainActor in
             // Hosts can configure after the initial activation notification.
-            #if os(watchOS) && canImport(WatchKit)
-            let active = WKApplication.shared().applicationState == .active
-            #elseif canImport(UIKit)
-            let active = UIApplication.shared.applicationState == .active
-            #elseif canImport(AppKit)
-            let active = NSApp?.isActive == true
-            #endif
-            if active { Engine.shared.foreground() }
+            if isActive() { Engine.shared.foreground() }
         }
         #endif
     }
 
     // Observer tokens are kept alive for the process and never accessed after install.
     nonisolated(unsafe) private static let observers: [any NSObjectProtocol] = {
-        #if os(watchOS) && canImport(WatchKit)
-        let background = WKApplication.didEnterBackgroundNotification
-        let foreground = WKApplication.didBecomeActiveNotification
-        #elseif canImport(UIKit)
-        let background = UIApplication.didEnterBackgroundNotification
-        let foreground = UIApplication.didBecomeActiveNotification
-        #elseif canImport(AppKit)
-        let background = NSApplication.didResignActiveNotification
-        let foreground = NSApplication.didBecomeActiveNotification
-        #else
-        return []
-        #endif
-
-        #if canImport(UIKit) || canImport(AppKit) || canImport(WatchKit)
         let center = NotificationCenter.default
-        return [
-            center.addObserver(forName: background, object: nil, queue: nil) { _ in
-                Engine.shared.background()
-                #if canImport(UIKit) && !os(watchOS)
-                Task { @MainActor in await flushWithAssertion() }
-                #else
-                Task { await Engine.shared.flush(background: true) }
-                #endif
-            },
-            center.addObserver(forName: foreground, object: nil, queue: nil) { _ in
-                Engine.shared.foreground()
+        // A hide/occlusion event is handled through the computed state, not the
+        // notification's own role — the notification alone tells us nothing about
+        // the resulting visibility.
+        let names = Array(Set(backgroundNotifications + foregroundNotifications))
+        return names.map { name in
+            center.addObserver(forName: name, object: nil, queue: nil) { _ in
+                handleVisibilityChange()
             }
-        ]
-        #endif
+        }
     }()
 
+    /// Visibility changed: hop to the main actor, then apply the transition.
+    private static func handleVisibilityChange() {
+        Task { @MainActor in
+            if isActive() {
+                Engine.shared.foreground()
+            } else {
+                // Session end + flush must start after the assertion is held (UIKit).
+                #if canImport(UIKit) && !os(watchOS)
+                await flushWithAssertion()
+                #else
+                await Engine.shared.backgroundAndFlush()
+                #endif
+            }
+        }
+    }
+
     #if canImport(UIKit) && !os(watchOS)
+    /// Acquire the background assertion BEFORE starting the ordered session-end +
+    /// flush operation; then submit them as one atomic operation. If the system grants
+    /// no execution time (`.invalid`) the operation is dropped entirely. If the
+    /// assertion expires (the 10-second deadline) the work is cancelled.
     @MainActor
     private static func flushWithAssertion() async {
         let app = UIApplication.shared
-        let flush = Task { await Engine.shared.flush(background: true) }
-        var assertion = UIBackgroundTaskIdentifier.invalid
-        func endAssertion() {
-            if assertion != .invalid {
-                app.endBackgroundTask(assertion)
-                assertion = .invalid
+        let state = BackgroundFlushState()
+        let assertion = app.beginBackgroundTask(withName: "PeriscopIQ.flush") {
+            state.fire()
+        }
+        guard assertion != .invalid else { return }
+        defer { app.endBackgroundTask(assertion) }
+        let task = Task { await Engine.shared.backgroundAndFlush() }
+        state.attach(task)
+        await task.value
+    }
+
+    /// Shared state between the begin-task expiration handler and the awaiting task.
+    private final class BackgroundFlushState: @unchecked Sendable {
+        private let lock = NSLock()
+        private var task: Task<Void, Never>?
+        private var fired = false
+
+        func attach(_ task: Task<Void, Never>) {
+            lock.withLock {
+                if fired { task.cancel() } else { self.task = task }
             }
         }
-        assertion = app.beginBackgroundTask(withName: "PeriscopIQ.flush") {
-            flush.cancel()
-            endAssertion()
+
+        func fire() {
+            lock.withLock {
+                fired = true
+                task?.cancel()
+                task = nil
+            }
         }
-        await flush.value
-        endAssertion()
     }
     #endif
-}
-
-extension Engine {
-    static let shared = Engine()
 }

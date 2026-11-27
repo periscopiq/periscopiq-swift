@@ -2,9 +2,13 @@ import Foundation
 
 /// Volatile state for the session wire shape. It has no identifiers.
 struct SessionSummary: Sendable {
-    let start: Date
+    /// Session start, stamped on the monotonic clock so wall-clock adjustments
+    /// never change the duration bucket.
+    let start: ContinuousClock.Instant
     private var views = 0
     private var features: [String] = []
+
+    init(start: ContinuousClock.Instant) { self.start = start }
 
     mutating func record(_ event: WireEvent) {
         if event.type == "view", views < 21 { views += 1 }
@@ -13,10 +17,14 @@ struct SessionSummary: Sendable {
         }
     }
 
-    func event(endingAt end: Date) -> WireEvent? {
-        guard let timestamp = BatchValidator.timestamp(end) else { return nil }
-        let duration = end.timeIntervalSince(start)
-        let durationBucket = switch duration {
+    /// Builds the session event. `ts` is the wall-clock ingress time stamped on the wire
+    /// event; `end` is the monotonic end instant — the duration bucket follows the monotonic
+    /// elapsed time, not the wall clock.
+    func event(endingAt end: ContinuousClock.Instant, ts wallClock: Date) -> WireEvent? {
+        guard let timestamp = BatchValidator.timestamp(wallClock) else { return nil }
+        let duration = start.duration(to: end)
+        let seconds = Double(duration.components.seconds) + Double(duration.components.attoseconds) / 1e18
+        let durationBucket = switch seconds {
         case ..<10: "lt10s"
         case ..<30: "10-30s"
         case ..<60: "30s-1m"

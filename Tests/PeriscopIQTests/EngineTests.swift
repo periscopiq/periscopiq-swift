@@ -82,6 +82,23 @@ struct EngineTests {
         let requests = await test.transport.requests
         #expect(requests.count == 5)
         #expect(Set(requests.map(\.body)).count == 1)
+        // Every retry of the same flush reuses one per-flush Idempotency-Key.
+        let keys = Set(requests.compactMap { $0.headers["Idempotency-Key"] })
+        #expect(keys.count == 1)
+        #expect(UUID(uuidString: keys.first ?? "") != nil)
+    }
+
+    @Test func independentFlushesGetDistinctIdempotencyKeys() async throws {
+        let test = TestEngine(batchSize: 1)
+        test.track("same")
+        test.track("same")
+        try #require(await eventually { await test.transport.requests.count == 2 })
+        let requests = await test.transport.requests
+        let keys = requests.compactMap { $0.headers["Idempotency-Key"] }
+        #expect(keys.count == 2)
+        #expect(keys[0] != keys[1])
+        let request = URLSessionTransport.urlRequest(requests[0])
+        #expect(request.value(forHTTPHeaderField: "Idempotency-Key") == keys[0])
     }
 
     @Test func rateLimitPausesAllBatchesAndConsumesAttempts() async throws {

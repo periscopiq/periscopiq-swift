@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Per-flush `Idempotency-Key` (server review H13):** every flush sends a fresh random UUID in the `Idempotency-Key` header and reuses it for all retries of those events, so the server deduplicates retries without collapsing independent flushes that happen to have identical bodies. The key lives only in memory.
 - **Privacy manifest (#116):** the SDK manifest now declares Product Interaction (Analytics, not linked, not tracking) and the UserDefaults `CA92.1` API category; no Device ID, no tracking. `docs/privacy-manifest.md` has App Store answers per mode and the Cohort app-manifest snippet; README gains a Privacy section; a test pins the manifest contents.
 - **Scoped background-flush eviction (finding 8):** a background flush deadline now cancels and evicts only the batches that flush covered — later foreground events and the new session survive the deadline. The in-flight covered send is cancelled; uncovered batches remain queued.
 - **UIKit background assertion (finding 9):** UIKit hosts acquire the background task assertion BEFORE starting the work, submit the session end and the flush as one ordered operation, and drop the operation entirely if the system grants no execution time (`.invalid`). The assertion expiration cancels the work.

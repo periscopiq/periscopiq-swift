@@ -287,6 +287,9 @@ private actor Pipeline {
         var bytes = 0
         var ready = false
         var attempts = 0
+        /// Per-flush `Idempotency-Key`: a fresh random UUID, kept in memory with the
+        /// batch and reused for every retry of these same events (never persisted).
+        var idempotencyKey = UUID().uuidString.lowercased()
 
         mutating func append(_ data: Data) {
             bytes += data.count + (events.isEmpty ? 0 : 1)
@@ -703,7 +706,11 @@ private actor Pipeline {
         sending = batch
         let request = TransportRequest(
             url: config.endpoint,
-            headers: ["Authorization": "Bearer " + config.ingestKey, "Content-Type": "application/json"],
+            headers: [
+                "Authorization": "Bearer " + config.ingestKey,
+                "Content-Type": "application/json",
+                "Idempotency-Key": batch.idempotencyKey,
+            ],
             body: encoder.encode(batch.events)
         )
         sendTask = Task { [weak self, transport = dependencies.transport] in

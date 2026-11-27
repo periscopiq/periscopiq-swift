@@ -261,6 +261,11 @@ The SDK holds events **only in volatile memory** (in Zero-ID mode, events are ne
 any form). Buffering is in-memory; a submitted batch may be held briefly in a bounded internal
 queue for retries (§6).
 
+Each flush assigns a fresh random UUID as its `Idempotency-Key` request header. The SDK keeps
+that key with the in-memory flush and reuses it for every HTTP retry of those same events; a
+later independent flush gets a new key even when its JSON body is identical. The key is discarded
+when the flush is acknowledged or dropped and is never persisted.
+
 ## 6. Retry, backoff and bounded queue
 
 After a failed or rejected send, the SDK MUST retry following exponential backoff with full jitter:

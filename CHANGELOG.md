@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Privacy manifest (#116):** the SDK manifest now declares Product Interaction (Analytics, not linked, not tracking) and the UserDefaults `CA92.1` API category; no Device ID, no tracking. `docs/privacy-manifest.md` has App Store answers per mode and the Cohort app-manifest snippet; README gains a Privacy section; a test pins the manifest contents.
 - **Scoped background-flush eviction (finding 8):** a background flush deadline now cancels and evicts only the batches that flush covered — later foreground events and the new session survive the deadline. The in-flight covered send is cancelled; uncovered batches remain queued.
 - **UIKit background assertion (finding 9):** UIKit hosts acquire the background task assertion BEFORE starting the work, submit the session end and the flush as one ordered operation, and drop the operation entirely if the system grants no execution time (`.invalid`). The assertion expiration cancels the work.
 - **Launch once per process (finding 10):** `app.launch` is emitted once per process start (cold, at configuration time) — never per foreground-return. Session boundaries follow real visibility transitions: on macOS, hide/occlusion (not focus loss) drive backgrounding; the active-state check reads the visibility state.

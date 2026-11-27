@@ -112,7 +112,16 @@ PeriscopIQ.setUserIdentifier("app-scoped-user-id")
 
 The collection kill switch is the per-app `preConsentCollection` option: `.anonymous` (default) sends normally; `.none` sends nothing — events are dropped, not buffered — until the app explicitly enables collection via `await PeriscopIQ.enableCollection()`. The durable switch is host-owned; the app persists it and passes it back at the next configuration. `.none` is not a consent mechanism — it is a kill switch for strict jurisdictions. Opt-out (`await PeriscopIQ.optOut()`) stops all sending and is also host-owned. `enableCollection()` only re-enables delivery; it does not resume an opt-out.
 
-Events and session state are volatile in both modes. See the privacy-manifest guidance for the app’s disclosures and the Xcode Privacy Report check. [Privacy manifest guidance](docs/privacy-manifest.md)
+Events and session state are volatile in both modes.
+
+## Privacy
+
+The bundled `PrivacyInfo.xcprivacy` declares no tracking, no tracking domains, and Product Interaction for Analytics (not linked, not tracking).
+
+- **Zero-ID:** no data linked to the user, no tracking, no Device ID.
+- **Cohort:** additionally Device ID for Analytics — not linked to the user's identity, not used for tracking. Add `NSPrivacyCollectedDataTypeDeviceID` to your app's manifest.
+
+No ATT prompt is needed in either mode. Full App Store answers and a copy-paste snippet: [docs/privacy-manifest.md](docs/privacy-manifest.md).
 
 ## Verify locally
 

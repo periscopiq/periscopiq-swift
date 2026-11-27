@@ -1,11 +1,13 @@
 <?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
-    PeriscopIQ Swift SDK privacy manifest — Zero-ID mode.
-
-    The SDK collects nothing it should declare: no tracking, no tracking
-    domains, no collected data types, no required-reason APIs. The Cohort
-    mode (#117) SHALL declare its install-value storage separately; do not
-    weaken this manifest in Zero-ID mode. See docs/privacy-manifest.md.
+    PeriscopIQ Swift SDK privacy manifest. It applies to the binary in every
+    privacy mode: no tracking, no tracking domains. Product Interaction is
+    declared because every mode sends aggregate usage events. Device ID is
+    NOT declared here (Zero-ID apps must not inherit it); Cohort apps add it
+    to their own manifest. UserDefaults (CA92.1) is the macOS Cohort
+    identifier suite, scoped to the app's own defaults. See
+    docs/privacy-manifest.md.
 -->
 <plist version="1.0">
 <dict>
@@ -14,8 +16,30 @@
     <key>NSPrivacyTrackingDomains</key>
     <array/>
     <key>NSPrivacyCollectedDataTypes</key>
-    <array/>
+    <array>
+        <dict>
+            <key>NSPrivacyCollectedDataType</key>
+            <string>NSPrivacyCollectedDataTypeProductInteraction</string>
+            <key>NSPrivacyCollectedDataTypeLinked</key>
+            <false/>
+            <key>NSPrivacyCollectedDataTypeTracking</key>
+            <false/>
+            <key>NSPrivacyCollectedDataTypePurposes</key>
+            <array>
+                <string>NSPrivacyCollectedDataTypePurposeAnalytics</string>
+            </array>
+        </dict>
+    </array>
     <key>NSPrivacyAccessedAPITypes</key>
-    <array/>
+    <array>
+        <dict>
+            <key>NSPrivacyAccessedAPIType</key>
+            <string>NSPrivacyAccessedAPICategoryUserDefaults</string>
+            <key>NSPrivacyAccessedAPITypeReasons</key>
+            <array>
+                <string>CA92.1</string>
+            </array>
+        </dict>
+    </array>
 </dict>
 </plist>

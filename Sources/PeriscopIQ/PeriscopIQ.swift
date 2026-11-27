@@ -1,0 +1,207 @@
+import Foundation
+
+#if canImport(UIKit)
+import UIKit
+#endif
+#if canImport(AppKit)
+import AppKit
+#endif
+#if os(watchOS) && canImport(WatchKit)
+import WatchKit
+#endif
+
+/// Privacy-first product analytics for Apple apps.
+///
+/// Tracking calls are safe from any thread. Calls made before
+/// ``configure(appID:ingestKey:options:)`` are dropped with a diagnostic.
+///
+/// Zero-ID keeps events and opt-out state in volatile memory. The SDK uses
+/// the five coarse context fields defined by the ingest protocol.
+public enum PeriscopIQ {
+
+    // MARK: - Configuration
+
+    /// Configures analytics for one app at startup.
+    ///
+    /// - Parameters:
+    ///   - appID: The PeriscopIQ app ID beginning with `app_`.
+    ///   - ingestKey: The write-only ingest key for the app and environment.
+    ///   - options: Privacy, delivery, and environment settings.
+    ///
+    /// Invalid initial configuration leaves the SDK unconfigured and emits
+    /// a fixed diagnostic. The first successful configuration is used
+    /// for the lifetime of the app process.
+    public static func configure(
+        appID: String,
+        ingestKey: String,
+        options: Options = Options()
+    ) {
+        Engine.shared.configure(appID: appID, ingestKey: ingestKey, options: options)
+        Lifecycle.install()
+    }
+
+    // MARK: - Events
+
+    /// Records a named screen view for asynchronous delivery.
+    public static func view(_ name: String, options: EventOptions? = nil) {
+        Engine.shared.track(.view, name, ts: options?.ts, params: options?.params)
+    }
+
+    /// Records a named feature use for asynchronous delivery.
+    public static func feature(_ name: String, options: EventOptions? = nil) {
+        Engine.shared.track(.feature, name, ts: options?.ts, params: options?.params)
+    }
+
+    /// Records a named product event for asynchronous delivery.
+    public static func event(_ name: String, options: EventOptions? = nil) {
+        Engine.shared.track(.event, name, ts: options?.ts, params: options?.params)
+    }
+
+    /// Records a finite numeric measurement with an optional unit.
+    public static func value(_ name: String, _ value: Double, options: ValueOptions? = nil) {
+        Engine.shared.track(.value, name, ts: options?.ts, params: options?.params, value: value, unit: options?.unit)
+    }
+
+    // MARK: - Flush & opt-out
+
+    /// Starts an immediate flush and waits until the events already buffered
+    /// have been acknowledged or dropped. Repeated calls are safe.
+    public static func flush() async {
+        await Engine.shared.flush()
+    }
+
+    /// Stops sending and discards buffered events for this process.
+    /// Zero-ID stores this choice in memory. Reapply an existing choice at launch.
+    public static func optOut() {
+        Engine.shared.optOut()
+    }
+
+    /// Resumes tracking after an opt-out.
+    public static func optIn() {
+        Engine.shared.optIn()
+    }
+
+}
+
+/// Detects only platform metadata and test harness markers. The configured
+/// environment is independent of these markers.
+enum PlatformContext {
+    static var isTestHarness: Bool {
+        let process = ProcessInfo.processInfo
+        return process.environment["XCTestConfigurationFilePath"] != nil
+            || process.environment["XCTestBundlePath"] != nil
+            || process.processName.hasSuffix("PackageTests")
+            || process.arguments.contains { $0.contains(".xctest") || $0 == "swift-testing" }
+    }
+
+    static func collect() async -> ContextInfo? {
+        #if os(macOS) || os(iOS) || os(watchOS) || os(tvOS) || os(visionOS)
+        let platform: String
+        let device: String
+        #if os(watchOS)
+        (platform, device) = ("other", "watch")
+        #elseif os(tvOS)
+        (platform, device) = ("other", "tv")
+        #elseif os(visionOS)
+        (platform, device) = ("other", "headset")
+        #elseif os(macOS)
+        (platform, device) = ("macos", "desktop")
+        #else
+        platform = "ios"
+        guard let idiom = await appleDeviceClass() else { return nil }
+        device = idiom
+        #endif
+
+        let locale = Locale.current
+        guard let language = locale.language.languageCode?.identifier.lowercased(),
+              let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+              BatchValidator.matches(BatchValidator.semverRegex, appVersion)
+        else { return nil }
+        var tag = language
+        if let region = locale.region?.identifier.uppercased() {
+            tag += "-" + region
+        }
+        guard BatchValidator.matches(BatchValidator.localeRegex, tag) else { return nil }
+        let osMajor = ProcessInfo.processInfo.operatingSystemVersion.majorVersion
+        guard (0...BatchValidator.maxSafeInteger).contains(Int64(osMajor)) else { return nil }
+
+        return ContextInfo(platform: platform, osMajor: osMajor, deviceClass: device, appVersion: appVersion, locale: tag)
+        #else
+        // The core builds on Linux without guessing a host device class.
+        return nil
+        #endif
+    }
+
+    #if os(iOS) && canImport(UIKit)
+    @MainActor
+    private static func appleDeviceClass() -> String? {
+        switch UIDevice.current.userInterfaceIdiom {
+        case .phone: "phone"
+        case .pad: "tablet"
+        case .mac: "desktop"
+        default: nil
+        }
+    }
+    #endif
+}
+
+private enum Lifecycle {
+    static func install() { _ = observers }
+
+    // Observer tokens are kept alive for the process and never accessed after install.
+    nonisolated(unsafe) private static let observers: [any NSObjectProtocol] = {
+        #if os(watchOS) && canImport(WatchKit)
+        let background = WKApplication.didEnterBackgroundNotification
+        let foreground = WKApplication.didBecomeActiveNotification
+        #elseif canImport(UIKit)
+        let background = UIApplication.didEnterBackgroundNotification
+        let foreground = UIApplication.didBecomeActiveNotification
+        #elseif canImport(AppKit)
+        let background = NSApplication.didResignActiveNotification
+        let foreground = NSApplication.didBecomeActiveNotification
+        #else
+        return []
+        #endif
+
+        #if canImport(UIKit) || canImport(AppKit) || canImport(WatchKit)
+        let center = NotificationCenter.default
+        return [
+            center.addObserver(forName: background, object: nil, queue: nil) { _ in
+                #if canImport(UIKit) && !os(watchOS)
+                Task { @MainActor in await flushWithAssertion() }
+                #else
+                Task { await Engine.shared.flush(background: true) }
+                #endif
+            },
+            center.addObserver(forName: foreground, object: nil, queue: nil) { _ in
+                Engine.shared.foreground()
+            }
+        ]
+        #endif
+    }()
+
+    #if canImport(UIKit) && !os(watchOS)
+    @MainActor
+    private static func flushWithAssertion() async {
+        let app = UIApplication.shared
+        let flush = Task { await Engine.shared.flush(background: true) }
+        var assertion = UIBackgroundTaskIdentifier.invalid
+        func endAssertion() {
+            if assertion != .invalid {
+                app.endBackgroundTask(assertion)
+                assertion = .invalid
+            }
+        }
+        assertion = app.beginBackgroundTask(withName: "PeriscopIQ.flush") {
+            flush.cancel()
+            endAssertion()
+        }
+        await flush.value
+        endAssertion()
+    }
+    #endif
+}
+
+extension Engine {
+    static let shared = Engine()
+}

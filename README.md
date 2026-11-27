@@ -127,3 +127,7 @@ only — never `pull_request`. A `pull_request` run takes its workflow from the
 PR merge ref, so a fork PR could alter the workflow and schedule the job on a
 persistent runner. PR heads are covered through the branch push's status. See
 [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## License
+
+The PeriscopIQ Swift SDK is released under the [MIT License](LICENSE). The repository is private until the public release; the PeriscopIQ server is not open source.

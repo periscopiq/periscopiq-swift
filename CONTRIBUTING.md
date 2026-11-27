@@ -13,7 +13,8 @@ Rules: every action pinned by a full commit SHA (`actions/checkout` only if need
 - `scripts/check-no-deps.sh` — zero external dependencies
 - `scripts/check-zero-id-apis.sh` — Zero-ID source allow-list
 - `swift build` and `swift test` on this Mac (keep the code Linux-safe)
-- Apple builds locally (not a CI gate): `xcodebuild -scheme PeriscopIQ -destination 'generic/platform=iOS' build` and the tvOS, macOS, watchOS, and visionOS equivalents
+- Apple builds (not a CI gate): `scripts/apple-builds.sh` runs the generic `xcodebuild` build for iOS, tvOS, macOS, watchOS and visionOS; `PQ_SIM_TEST=1 scripts/apple-builds.sh` also runs the test suite on an iOS Simulator.
+  - **Where (owner rule, 2026-11-27):** all Mac builds and simulator tests run on **studio** (10.0.0.90, `ssh studio`, checkout in `~/code/periscopiq-swift`), not on ultra. Use ultra only when studio is overloaded and ultra is idle. Coding agents keep running on ultra; from there, sync the working tree to studio and run the script there (the orchestrator's `apple-builds-studio.sh` wrapper does both).
 
 ## Commits and issues
 

@@ -119,7 +119,7 @@ Events and session state are volatile in both modes. See the privacy-manifest gu
 
 ## Verify locally
 
-Run `scripts/check-no-deps.sh`, `scripts/check-zero-id-apis.sh`, `swift build`, and `swift test --parallel`. For Apple builds, run `xcodebuild -scheme PeriscopIQ -destination 'generic/platform=iOS' build` and repeat for tvOS, macOS, watchOS, and visionOS.
+Run `scripts/check-no-deps.sh`, `scripts/check-zero-id-apis.sh`, `swift build`, and `swift test --parallel`. For Apple builds, run `scripts/apple-builds.sh` on the build Mac (it runs the generic `xcodebuild` build for iOS, tvOS, macOS, watchOS and visionOS; `PQ_SIM_TEST=1` also runs the tests on an iOS Simulator). See [CONTRIBUTING.md](CONTRIBUTING.md) for which Mac that is.
 
 ## CI
 

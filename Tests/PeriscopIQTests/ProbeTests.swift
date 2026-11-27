@@ -25,7 +25,12 @@ struct ProbeTests {
     @Test func defaultProbeDetectsPreviews() async throws {
         for marker in ["XCODE_RUNNING_FOR_PREVIEWS", "XCODE_RUNNING_FROM_PREVIEW"] {
             try await withMarker(marker, value: "1") {
+                // Previews only exist where SwiftUI does; on Linux the probe never reports one.
+                #if canImport(SwiftUI)
                 #expect(DefaultEnvironmentProbe().isPreview())
+                #else
+                #expect(!DefaultEnvironmentProbe().isPreview())
+                #endif
             }
         }
     }

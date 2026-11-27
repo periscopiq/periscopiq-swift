@@ -136,6 +136,7 @@ struct TestEngine {
         configure: Bool = true, testHarness: Bool = false, sessionsEnabled: Bool = true,
         probe: (any EnvironmentProbe)? = nil, seams: PersistenceSeams? = nil,
         optOutStore: (any OptOutStore)? = nil,
+        optOutPreference: Bool = false, pendingCohortDeletion: Bool = false,
         automaticEvents: AutomaticEvents? = nil,
         context: ContextInfo = Self.context,
         now: @escaping @Sendable () -> Date = { Date(timeIntervalSince1970: 1_764_145_273) }
@@ -155,6 +156,8 @@ struct TestEngine {
         resolvedOptions.automaticEvents = automaticEvents ?? AutomaticEvents(launch: false, foreground: false,
                                                                            firstLaunchOfVersion: false, update: false)
         if optOutStore != nil { resolvedOptions.optOutStore = optOutStore }
+        if optOutPreference { resolvedOptions.optOutPreference = true }
+        if pendingCohortDeletion { resolvedOptions.pendingCohortDeletion = true }
 
         var dependencies = Engine.Dependencies()
         dependencies.transport = transport
@@ -203,15 +206,8 @@ final class RecordingSeam: DefaultsSeam, SecuredSeam, FileSeam, @unchecked Senda
 final class RecordingOptOutStore: OptOutStore, @unchecked Sendable {
     private let lock = NSLock()
     private(set) var saveCalls: [Bool] = []
-    var loadValue: Bool
 
-    init(loadValue: Bool = false) { self.loadValue = loadValue }
-
-    func load() -> Bool {
-        lock.withLock { return loadValue }
-    }
-
-    func save(_ optedOut: Bool) {
+    func save(_ optedOut: Bool) async {
         lock.withLock { saveCalls.append(optedOut) }
     }
 

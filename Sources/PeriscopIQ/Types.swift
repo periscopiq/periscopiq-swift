@@ -96,16 +96,15 @@ extension InfoValue: Encodable {
     }
 }
 
-/// Host-owned persistence for the last seen app version (for example, `"2.3.1"`).
+/// Read-only host-owned input for the app's last seen version (for example, `"2.3.1"`).
 ///
-/// Supply a store to enable opt-in version events in Zero-ID. It should be scoped to
-/// the configured app and accessible from any thread. The SDK compares full local
-/// versions and sends only the previous `major.minor` bucket as an update parameter.
+/// The SDK never writes through the store — the host owns persistence. Version
+/// events (`app.firstLaunchOfVersion` and `app.update`) are emitted in Cohort
+/// mode only, and only from this read-only input. The SDK compares the full local
+/// versions and sends only the previous `major.minor` bucket as the update parameter.
 public protocol VersionStore: Sendable {
     /// Returns the last seen semantic version, or `nil` for a fresh store.
     func lastSeenVersion() -> String?
-    /// Persists the current semantic version.
-    func saveLastSeenVersion(_ version: String)
 }
 
 /// Options accepted by `PeriscopIQ.configure(appID:ingestKey:options:)`.
@@ -145,7 +144,9 @@ public struct Options: Sendable {
     /// Info deduplication still follows session boundaries.
     public var sessionsEnabled: Bool = true
     /// Host-owned persistence for the opt-out preference (see ``OptOutStore``).
-    /// When `nil`, opt-out applies to the current process.
+    /// The durable preference is supplied by the host at configuration time via
+    /// ``optOutPreference``; the store is invoked after `optOut()`/`optIn()`
+    /// transitions complete. When `nil`, opt-out applies to the current process.
     public var optOutStore: (any OptOutStore)? = nil
     /// The automatic lifecycle events (spec §4). Defaults: `launch` and
     /// `foreground` on, `firstLaunchOfVersion` and `update` off.
@@ -154,12 +155,37 @@ public struct Options: Sendable {
     /// The app developer decides whether to disable this gate with legal guidance.
     /// Gated events stay local until a grant enables delivery for subsequent events.
     public var cohortConsentGated: Bool = true
-    /// Host-owned store for the last seen app version. With either version event
-    /// enabled, a consented Cohort app defaults to SDK-managed secure storage.
+    /// Host-owned store for the last seen app version. Only consulted in Cohort
+    /// mode; the SDK never writes through it. See ``VersionStore``.
     public var versionStore: (any VersionStore)? = nil
+    /// Durable opt-out preference, loaded by the host before configuration
+    /// (e.g. from the app's own preferences). Applied before any event or send.
+    /// The SDK never reads or writes a durable preference itself.
+    public var optOutPreference: Bool = false
+    /// Set to `true` when the host persisted a pending Cohort deletion from a
+    /// previous failed deletion attempt. The SDK never creates, reads or reuses
+    /// the old install value; a subsequent grant re-attempts the deletion first
+    /// and stays blocked until it succeeds.
+    public var pendingCohortDeletion: Bool = false
 
     /// Creates options with the documented defaults.
     public init() {}
+}
+
+/// The fixed, payload-free deletion status of a Cohort operation
+/// (revoke-consent, reset, or a grant blocked by a pending deletion).
+///
+/// The SDK never carries identifiers or payloads — this is the only signal
+/// the host needs to persist the pending-deletion state itself.
+public enum CohortDeletionStatus: Sendable, Equatable {
+    /// Nothing was deleted — the operation did not require it (for example a
+    /// grant with no pending deletion).
+    case notRequired
+    /// The deletion succeeded.
+    case deleted
+    /// The deletion failed. The host should persist the pending-deletion state
+    /// (``Options/pendingCohortDeletion``) and retry.
+    case failed
 }
 
 extension Options {

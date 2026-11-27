@@ -63,7 +63,7 @@ Use `info` for configuration values such as a theme or a feature flag. The first
 
 Set the corresponding flag in `options.automaticEvents` to enable or disable an event. The `app.*` namespace is reserved for the SDK. On Apple platforms the SDK uses app lifecycle notifications, with an active-state check for apps that configure after activation. On macOS, app activation and deactivation form the lifecycle boundaries. A new process starts cold when the SDK has no prior lifecycle observation.
 
-Version events require either consented Cohort storage or a host-owned `VersionStore`. Enable one or both flags to use the store. The store holds the last seen full version so patch updates can be recognized. Only the coarse previous version leaves the store as an event parameter. Zero-ID hosts that supply a store control its persistence.
+Version events are emitted in Cohort mode only. In Cohort, the SDK takes version history only from a host-owned read-only `VersionStore` (the host owns persistence; the SDK never writes it). Zero-ID never emits `app.firstLaunchOfVersion` or `app.update`, even when a host store is supplied. Only the coarse previous version leaves the store as an event parameter. The host is responsible for updating the store across launches.
 
 ## Environment, debug, and opt-out
 
@@ -71,7 +71,14 @@ The explicit `options.environment` selects `.production`, `.testflight`, or `.de
 
 A `.debug` environment, `options.debug = true`, a test harness, or a SwiftUI preview captures events in memory with network delivery disabled. Version state is left alone during capture-only runs. `options.debugLogging` controls fixed diagnostics and defaults to on in DEBUG builds. Diagnostics omit the ingest key, payloads, and parameter values.
 
-`PeriscopIQ.optOut()` stops delivery and discards queued events. `PeriscopIQ.optIn()` resumes it. The choice applies to the current process by default. The host can supply `options.optOutStore` to load and save its own opt-out preference.
+`await PeriscopIQ.optOut()` stops delivery and discards queued events.
+`await PeriscopIQ.optIn()` resumes it. Both resolve after the host opt-out
+store callback — if any — has finished. The durable opt-out preference is
+**host-owned**: the host loads it from its own storage and passes it at
+configuration via `options.optOutPreference` (applied before any event or
+send). `options.optOutStore` is the host-owned save callback invoked after
+each transition. The SDK never persists the preference itself — in Zero-ID it
+writes nothing to disk, UserDefaults, or Keychain.
 
 ## Privacy modes
 
@@ -89,13 +96,37 @@ PeriscopIQ.configure(
 )
 
 // Apply the current user's choice after configuration.
-PeriscopIQ.setCohortConsent(granted: true)
+await PeriscopIQ.setCohortConsent(granted: true)
 ```
 
-The gate defaults to on and the host reapplies consent each launch. With no grant, the SDK captures in memory with Zero-ID timestamp precision and no Cohort fields. Delivery is paused because ingest requires the approved mode and a hash on Cohort requests. A grant enables subsequent delivery. Withdrawal cancels pending delivery and deletes the SDK-managed install value and optional version state. `resetCohortIdentifier()` drops queued events and replaces the install value while consent is active. Server-side salt rotation limits retention analysis to a single salt period.
+The gate defaults to on and the host reapplies consent each launch. With no grant, the SDK captures in memory with Zero-ID timestamp precision and no Cohort fields. Delivery is paused because ingest requires the approved mode and a hash on Cohort requests. A grant enables subsequent delivery.
+
+`await PeriscopIQ.setCohortConsent(granted:)` and
+`await PeriscopIQ.resetCohortIdentifier()` resolve with a fixed, payload-free
+`CohortDeletionStatus` (`.deleted` / `.failed` / `.notRequired`). On `.failed`,
+the host should persist the pending-deletion state and pass it back at the next
+configuration via `options.pendingCohortDeletion = true` — the SDK then
+re-attempts the deletion at the next grant, and re-grant is blocked until it
+succeeds. The SDK itself never retains this state.
+
+Withdrawal cancels pending delivery and deletes the SDK-managed install value.
+`resetCohortIdentifier()` drops queued events and replaces the install value
+while consent is active — a capture-only run (debug, test harness, preview)
+never touches the real store. Server-side salt rotation limits retention
+analysis to a single salt period.
 
 Events and session state are volatile in both modes. See the privacy-manifest guidance for the app’s disclosures and the Xcode Privacy Report check. [Privacy manifest guidance](docs/privacy-manifest.md)
 
 ## Verify locally
 
 Run `scripts/check-no-deps.sh`, `scripts/check-zero-id-apis.sh`, `swift build`, and `swift test --parallel`. For Apple builds, run `xcodebuild -scheme PeriscopIQ -destination 'generic/platform=iOS' build` and repeat for tvOS, macOS, watchOS, and visionOS.
+
+## CI
+
+GitHub Actions is Linux-only, on a private self-hosted runner
+(`[self-hosted, Linux, ARM64, periscopiq-swift]`) with Swift 6.4 installed via
+swiftly. The workflow triggers on `push` (all branches) and `workflow_dispatch`
+only — never `pull_request`. A `pull_request` run takes its workflow from the
+PR merge ref, so a fork PR could alter the workflow and schedule the job on a
+persistent runner. PR heads are covered through the branch push's status. See
+[CONTRIBUTING.md](CONTRIBUTING.md).

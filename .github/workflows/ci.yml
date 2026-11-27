@@ -1,13 +1,19 @@
 name: Swift CI
 
-on: [push, pull_request]
+# Push (all branches) and manual dispatch only. The self-hosted Linux runner is
+# persistent infrastructure, so no pull_request trigger: a pull_request run
+# takes its workflow from the PR merge ref and cannot reliably be constrained
+# to trusted code. Branch pushes and workflow_dispatch still cover every PR
+# head through the branch push's status.
+on:
+  push:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
   linux:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, Linux, ARM64, periscopiq-swift]
     defaults:
       run:

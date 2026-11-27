@@ -15,8 +15,9 @@ import WatchKit
 /// Tracking calls are safe from any thread. Calls made before
 /// ``configure(appID:ingestKey:options:)`` are dropped with a diagnostic.
 ///
-/// Zero-ID keeps events and opt-out state in volatile memory. The SDK uses
-/// the five coarse context fields defined by the ingest protocol.
+/// Zero-ID keeps events in volatile memory and persists nothing — the host
+/// owns the durable opt-out preference and any durable Cohort state. The SDK
+/// uses the five coarse context fields defined by the ingest protocol.
 public enum PeriscopIQ {
 
     // MARK: - Configuration
@@ -93,40 +94,52 @@ public enum PeriscopIQ {
         await Engine.shared.flush()
     }
 
-    /// Stops sending and discards buffered events for this process.
+    /// Stops sending and discards buffered events.
     ///
-    /// When the configured store is installed, the preference is persisted
-    /// through it. Without a store the choice is process-scoped only —
-    /// reapply an existing choice at launch (e.g. by installing a store).
-    public static func optOut() {
-        Engine.shared.optOut()
+    /// Resolves after the host opt-out store callback — if any — has finished,
+    /// so the durable preference is durable when this call returns. The durable
+    /// preference is host-owned: the host passes the loaded value at
+    /// configuration time via ``Options/optOutPreference``. The Zero-ID SDK
+    /// writes nothing itself.
+    public static func optOut() async {
+        await Engine.shared.optOut()
     }
 
     /// Resumes tracking after an opt-out.
     ///
-    /// When the configured store is installed, the preference is persisted
-    /// through it.
-    public static func optIn() {
-        Engine.shared.optIn()
+    /// Resolves after the host opt-out store callback — if any — has finished.
+    public static func optIn() async {
+        await Engine.shared.optIn()
     }
 
     // MARK: - Cohort mode (#117)
 
     /// Grants or withdraws permission to use an app-scoped Cohort identifier.
     ///
-    /// A grant applies to the current process. Withdrawal stops Cohort delivery,
-    /// clears buffered events, and deletes SDK-managed Cohort data. The host
+    /// Resolves after the operation — including any Cohort deletion — has
+    /// finished. A grant re-creates the install value lazily on first delivery;
+    /// a pending deletion is only resolved by a grant that completes the
+    /// deletion first, otherwise the grant is blocked and the fixed status
+    /// returned is `.failed`. A withdrawal stops Cohort delivery, clears
+    /// buffered events, and deletes the SDK-managed install value. The host
     /// reapplies the user's consent choice at launch.
-    public static func setCohortConsent(granted: Bool) {
-        Engine.shared.cohortConsent(granted: granted)
+    ///
+    /// On `.failed`, the host should persist the pending-deletion state
+    /// (``Options/pendingCohortDeletion``) so re-grant stays blocked across
+    /// restarts. The SDK never retains extra state itself.
+    public static func setCohortConsent(granted: Bool) async -> CohortDeletionStatus {
+        await Engine.shared.cohortConsent(granted: granted)
     }
 
     /// Discards queued Cohort events and replaces the locally stored install value.
     ///
-    /// The SDK can replace it when Cohort consent is active and secure storage
-    /// is available. The replacement produces a new, unlinkable Cohort hash.
-    public static func resetCohortIdentifier() {
-        Engine.shared.resetCohortIdentifier()
+    /// Resolves after the replacement — including the deletion — has finished.
+    /// A capture-only run (test harness, preview, debug, or the debug
+    /// environment) never touches the real store. On `.failed` the host should
+    /// persist the pending-deletion state so the old value is never reused.
+    /// The replacement produces a new, unlinkable Cohort hash.
+    public static func resetCohortIdentifier() async -> CohortDeletionStatus {
+        await Engine.shared.resetCohortIdentifier()
     }
 
 }

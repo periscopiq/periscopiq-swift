@@ -10,8 +10,10 @@ final class FakeSecuredSeam: SecuredSeam, @unchecked Sendable {
     private let lock = NSLock()
     private var stored: [String: Data] = [:]
     private var writes = 0
+    private var reads = 0
     private var deletionBlocked = false
     var storeDataCalls: Int { lock.withLock { writes } }
+    var readCalls: Int { lock.withLock { reads } }
 
     func storeData(_ data: Data, forKey key: String) throws {
         lock.withLock {
@@ -21,7 +23,7 @@ final class FakeSecuredSeam: SecuredSeam, @unchecked Sendable {
     }
 
     func data(forKey key: String) -> Data? {
-        lock.withLock { stored[key] }
+        lock.withLock { reads += 1; return stored[key] }
     }
 
     func deleteData(forKey key: String) throws {
@@ -143,7 +145,7 @@ struct CohortTests {
         #expect(seam.storeDataCalls == 0)
         #expect(seam.value(forKey: Self.seedKey) == nil)
 
-        test.engine.cohortConsent(granted: true)
+        _ = await test.engine.cohortConsent(granted: true)
         test.track("after_grant")
         await test.engine.flush()
         let events = try events(in: await test.transport.requests)
@@ -163,7 +165,7 @@ struct CohortTests {
         #expect(seam.value(forKey: Self.seedKey) != nil)
 
         test.track("queued")
-        test.engine.cohortConsent(granted: false)
+        _ = await test.engine.cohortConsent(granted: false)
         test.track("after_revocation")
         await test.engine.flush()
         #expect(seam.value(forKey: Self.seedKey) == nil)
@@ -181,7 +183,7 @@ struct CohortTests {
         try #require(await eventually { await test.transport.requests.count == 1 })
 
         test.track("queued")
-        test.engine.cohortConsent(granted: false)
+        _ = await test.engine.cohortConsent(granted: false)
         await test.engine.flush()
         try #require(await eventually { await test.transport.cancellations == 1 })
         #expect(await test.transport.requests.count == 1)
@@ -199,14 +201,20 @@ struct CohortTests {
         let original = try #require(seam.value(forKey: Self.seedKey))
 
         seam.blockDeletion(true)
-        test.engine.cohortConsent(granted: false)
-        test.engine.cohortConsent(granted: true)
+        let revoke = await test.engine.cohortConsent(granted: false)
+        #expect(revoke == .failed)
+        // The re-grant is blocked until the deletion succeeds.
+        let blockedGrant = await test.engine.cohortConsent(granted: true)
+        #expect(blockedGrant == .failed)
         test.track("during_storage_failure")
         await test.engine.flush()
         #expect(seam.value(forKey: Self.seedKey) == original)
         #expect(await test.transport.requests.count == 1)
 
+        // Storage recovers — the same grant performs the deletion, then re-grants.
         seam.blockDeletion(false)
+        let grant = await test.engine.cohortConsent(granted: true)
+        #expect(grant == .deleted)
         test.track("after_recovery")
         await test.engine.flush()
         let replacement = try #require(seam.value(forKey: Self.seedKey))
@@ -214,6 +222,80 @@ struct CohortTests {
         let tracked = try events(in: await test.transport.requests)
         #expect(tracked.map { $0["name"] } == [.string("before_withdrawal"), .string("after_recovery")])
         #expect(tracked.last?["cohortHash"] == .string(Cohort.cohortHash(installValue: replacement, appID: TestEngine.appID)))
+    }
+
+    /// Finding 2: a failed deletion is reported as a fixed failure, and the
+    /// pending-deletion state — passed back at the next launch — keeps the
+    /// re-grant blocked across engine instances. The old seed is never reused.
+    @Test func failedDeletionAcrossRestartNeverReusesTheSeed() async throws {
+        let seam = FakeSecuredSeam()
+        var options = Options()
+        options.privacyMode = .cohort
+        options.cohortConsentGated = false
+        let seams = PersistenceSeams(secured: seam)
+        let first = TestEngine(options: options, seams: seams)
+        first.track("before_revoke")
+        await first.engine.flush()
+        let original = try #require(seam.value(forKey: Self.seedKey))
+
+        seam.blockDeletion(true)
+        let revoke = await first.engine.cohortConsent(granted: false)
+        #expect(revoke == .failed)
+        #expect(seam.value(forKey: Self.seedKey) == original)
+
+        // The host persists the pending-deletion state from the returned status…
+        var pendingOptions = Options()
+        pendingOptions.privacyMode = .cohort
+        pendingOptions.cohortConsentGated = false
+        pendingOptions.pendingCohortDeletion = true
+        let second = TestEngine(options: pendingOptions, seams: seams)
+        let readsBefore = seam.readCalls
+
+        // …and re-grant is blocked in the new process even with ungated configuration.
+        let blockedGrant = await second.engine.cohortConsent(granted: true)
+        #expect(blockedGrant == .failed)
+        second.track("blocked_event")
+        await second.engine.flush()
+        #expect(await second.transport.requests.isEmpty)
+        // The old seed is never read or reused — in-memory or through the store.
+        #expect(seam.value(forKey: Self.seedKey) == original)
+        #expect(seam.readCalls == readsBefore)
+
+        // Storage recovers — the retry grants, deletes, and re-derives a fresh seed.
+        seam.blockDeletion(false)
+        let grant = await second.engine.cohortConsent(granted: true)
+        #expect(grant == .deleted)
+        second.track("after_recovery")
+        await second.engine.flush()
+        let replacement = try #require(seam.value(forKey: Self.seedKey))
+        #expect(replacement != original)
+        let events = try events(in: await second.transport.requests)
+        #expect(events.map { $0["name"] } == [.string("after_recovery")])
+        #expect(events.last?["cohortHash"] == .string(Cohort.cohortHash(installValue: replacement, appID: TestEngine.appID)))
+    }
+
+    /// Finding 3: a withdrawal recorded before configuration is applied before any
+    /// launch event, seed read or send — the ungated and the gated configurations
+    /// both behave as if the withdrawal came first.
+    @Test(arguments: [true, false])
+    func withdrawalBeforeConfigureIsAppliedBeforeEventsOrSeedReads(ungated: Bool) async throws {
+        let seam = FakeSecuredSeam()
+        try seam.storeData(Data(String(repeating: "ab", count: 16).utf8), forKey: Self.seedKey)
+        let readsBefore = seam.readCalls
+        var options = Options()
+        options.privacyMode = .cohort
+        options.cohortConsentGated = !ungated
+        options.automaticEvents = AutomaticEvents(launch: true, foreground: false)
+        let test = TestEngine(options: options, configure: false, seams: PersistenceSeams(secured: seam))
+        let revoke = await test.engine.cohortConsent(granted: false)
+        #expect(revoke == .notRequired)
+        test.engine.configure(appID: TestEngine.appID, ingestKey: TestEngine.ingestKey, options: options)
+        // The retained withdrawal was applied at configure time.
+        try #require(await eventually { seam.value(forKey: Self.seedKey) == nil })
+        test.track("after_configure")
+        await test.engine.flush()
+        #expect(await test.transport.requests.isEmpty)
+        #expect(seam.readCalls == readsBefore)
     }
 
     @Test func resetProducesANewUnlinkableIdentifier() async throws {
@@ -228,7 +310,7 @@ struct CohortTests {
         let original = try #require(seam.value(forKey: Self.seedKey))
 
         test.track("queued")
-        test.engine.resetCohortIdentifier()
+        _ = await test.engine.resetCohortIdentifier()
         try #require(await eventually {
             seam.value(forKey: Self.seedKey) != nil && seam.value(forKey: Self.seedKey) != original
         })

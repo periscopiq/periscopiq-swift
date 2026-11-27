@@ -82,16 +82,24 @@ final class Engine: Sendable {
         mailbox.submit(.info(event, explicitTimestamp: ts != nil))
     }
 
-    func cohortConsent(granted: Bool) {
-        if granted {
-            mailbox.submit(.grantCohortConsent)
-        } else {
-            mailbox.invalidateCohortDelivery(with: Command.revokeCohortConsent)
+    /// Grants or withdraws Cohort consent. Resolves after the operation —
+    /// including any Cohort deletion — has finished.
+    func cohortConsent(granted: Bool) async -> CohortDeletionStatus {
+        await withCheckedContinuation { continuation in
+            if granted {
+                mailbox.grantCohortConsent(continuation)
+            } else {
+                mailbox.revokeCohortConsent(continuation)
+            }
         }
     }
 
-    func resetCohortIdentifier() {
-        mailbox.invalidateCohortDelivery(with: Command.resetCohortIdentifier)
+    /// Discards Cohort events and replaces the stored install value. Resolves after
+    /// the deletion — and, on success, the re-generation — has finished.
+    func resetCohortIdentifier() async -> CohortDeletionStatus {
+        await withCheckedContinuation { continuation in
+            mailbox.resetCohortIdentifier(continuation)
+        }
     }
 
     func background() { mailbox.submit(.background) }
@@ -109,8 +117,22 @@ final class Engine: Sendable {
     }
 
     func foreground() { mailbox.submit(.foreground) }
-    func optOut() { mailbox.optOut() }
-    func optIn() { mailbox.optIn() }
+
+    /// Stops sending and discards buffered events. Resolves after the host
+    /// opt-out store callback — if any — has finished.
+    func optOut() async {
+        await withCheckedContinuation { continuation in
+            mailbox.optOut(continuation)
+        }
+    }
+
+    /// Resumes sending after an opt-out. Resolves after the host opt-out store
+    /// callback — if any — has finished.
+    func optIn() async {
+        await withCheckedContinuation { continuation in
+            mailbox.optIn(continuation)
+        }
+    }
 }
 
 private final class FlushTicket: @unchecked Sendable {
@@ -130,11 +152,11 @@ private enum Command: Sendable {
     case cancelFlush(FlushTicket)
     case foreground
     case background
-    case optOut
-    case optIn(Int)
-    case grantCohortConsent
-    case revokeCohortConsent(Int)
-    case resetCohortIdentifier(Int)
+    case optOut(CheckedContinuation<Void, Never>)
+    case optIn(Int, CheckedContinuation<Void, Never>)
+    case grantCohortConsent(Int, CheckedContinuation<CohortDeletionStatus, Never>)
+    case revokeCohortConsent(Int, CheckedContinuation<CohortDeletionStatus, Never>)
+    case resetCohortIdentifier(Int, CheckedContinuation<CohortDeletionStatus, Never>)
 
     var isTracking: Bool {
         switch self {
@@ -182,17 +204,38 @@ private final class Mailbox: @unchecked Sendable {
         }
     }
 
-    func optOut() {
+    func grantCohortConsent(_ continuation: CheckedContinuation<CohortDeletionStatus, Never>) {
+        lock.withLock { commands.append(.grantCohortConsent(cohortRevision, continuation)) }
+        signal.yield()
+    }
+
+    func revokeCohortConsent(_ continuation: CheckedContinuation<CohortDeletionStatus, Never>) {
         lock.withLock {
-            sendingAllowed = false
-            revision += 1
-            commands.append(.optOut)
+            cohortRevision += 1
+            commands.append(.revokeCohortConsent(cohortRevision, continuation))
         }
         signal.yield()
     }
 
-    func optIn() {
-        lock.withLock { commands.append(.optIn(revision)) }
+    func resetCohortIdentifier(_ continuation: CheckedContinuation<CohortDeletionStatus, Never>) {
+        lock.withLock {
+            cohortRevision += 1
+            commands.append(.resetCohortIdentifier(cohortRevision, continuation))
+        }
+        signal.yield()
+    }
+
+    func optOut(_ continuation: CheckedContinuation<Void, Never>) {
+        lock.withLock {
+            sendingAllowed = false
+            revision += 1
+            commands.append(.optOut(continuation))
+        }
+        signal.yield()
+    }
+
+    func optIn(_ continuation: CheckedContinuation<Void, Never>) {
+        lock.withLock { commands.append(.optIn(revision, continuation)) }
         signal.yield()
     }
 
@@ -200,14 +243,6 @@ private final class Mailbox: @unchecked Sendable {
         lock.withLock {
             if self.revision == revision { sendingAllowed = true }
         }
-    }
-
-    func invalidateCohortDelivery(with command: (Int) -> Command) {
-        lock.withLock {
-            cohortRevision += 1
-            commands.append(command(cohortRevision))
-        }
-        signal.yield()
     }
 
     func canSend(cohortRevision: Int?) -> Bool {
@@ -263,7 +298,7 @@ private actor Pipeline {
     private var cohortHash: String?
     private var cohortRevision = 0
     private var requiresCohortDeletion = false
-    private var requiresVersionDeletion = false
+    private var preConfigureWithdrawal = false
     private var sessionSeq: Int64 = 0
     private var infoEmittedNames: Set<String> = []
     private var isForeground = false
@@ -358,27 +393,36 @@ private actor Pipeline {
             isForeground = false
             hasBackgrounded = true
             endSession()
-        case .optOut:
+        case .optOut(let continuation):
             optedOut = true
             discard()
-            config?.options.optOutStore?.save(true)
-        case .optIn(let revision):
+            await config?.options.optOutStore?.save(true)
+            continuation.resume()
+        case .optIn(let revision, let continuation):
             optedOut = false
-            config?.options.optOutStore?.save(false)
+            await config?.options.optOutStore?.save(false)
             mailbox.allowSending(at: revision)
             sendNext()
-        case .grantCohortConsent:
-            guard configuredForCohort, !consentGranted else { return }
-            discard()
-            consentGranted = true
-            if isForeground, !optedOut, !stopped { startSession() }
-            checkLaunchVersion()
-        case .revokeCohortConsent(let revision):
+            continuation.resume()
+        case .grantCohortConsent(let revision, let continuation):
             cohortRevision = revision
-            revokeCohortConsent()
-        case .resetCohortIdentifier(let revision):
+            continuation.resume(returning: grantCohortConsent())
+        case .revokeCohortConsent(let revision, let continuation):
             cohortRevision = revision
-            resetCohortIdentifier()
+            if config == nil {
+                preConfigureWithdrawal = true
+                continuation.resume(returning: .notRequired)
+                return
+            }
+            continuation.resume(returning: revokeCohortConsent())
+        case .resetCohortIdentifier(let revision, let continuation):
+            cohortRevision = revision
+            if config == nil {
+                preConfigureWithdrawal = true
+                continuation.resume(returning: .notRequired)
+                return
+            }
+            continuation.resume(returning: resetCohortIdentifier())
         }
     }
 
@@ -390,13 +434,32 @@ private actor Pipeline {
             log("Configuration rejected.")
             return
         }
-        // Apply the host-persisted opt-out preference at launch.
-        if config.options.optOutStore?.load() == true {
+        // Apply the host-supplied durable opt-out preference before any event or send.
+        if config.options.optOutPreference {
             optedOut = true
             discard()
         }
         self.config = config
         consentGranted = !config.options.cohortConsentGated
+        requiresCohortDeletion = config.options.pendingCohortDeletion
+        // A withdrawal (or reset) recorded before configuration is applied before
+        // any launch event, seed read or send.
+        if preConfigureWithdrawal {
+            preConfigureWithdrawal = false
+            if configuredForCohort {
+                consentGranted = false
+                cohortHash = nil
+                discard()
+                if !captureOnly, let store = securedStore() {
+                    _ = deleteCohortIdentity(from: store, appID: config.appID)
+                }
+            }
+        }
+        if requiresCohortDeletion {
+            // Re-grant stays blocked until the deletion succeeds.
+            consentGranted = false
+            cohortHash = nil
+        }
         context = await dependencies.context()
         if !captureOnly {
             guard let context,
@@ -466,7 +529,7 @@ private actor Pipeline {
             return nil
         }
         if requiresCohortDeletion {
-            guard deleteCohortIdentity(from: store, appID: appID) else { return nil }
+            guard deleteCohortIdentity(from: store, appID: appID) == .deleted else { return nil }
         }
 
         let key = Cohort.seedKey(appID: appID)
@@ -488,82 +551,71 @@ private actor Pipeline {
         return hash
     }
 
-    private func revokeCohortConsent() {
-        guard configuredForCohort, let appID = config?.appID else { return }
+    private func grantCohortConsent() -> CohortDeletionStatus {
+        guard configuredForCohort, let appID = config?.appID else { return .notRequired }
+        var status: CohortDeletionStatus = .notRequired
+        if requiresCohortDeletion {
+            guard let store = securedStore() else { return .failed }
+            status = deleteCohortIdentity(from: store, appID: appID)
+            if status != .deleted { return status }
+        }
+        guard !consentGranted else { return status }
+        discard()
+        consentGranted = true
+        if isForeground, !optedOut, !stopped { startSession() }
+        checkLaunchVersion()
+        return status
+    }
+
+    private func revokeCohortConsent() -> CohortDeletionStatus {
+        guard configuredForCohort, let appID = config?.appID else { return .notRequired }
         consentGranted = false
         cohortHash = nil
         discard()
-        if let store = securedStore() {
-            _ = deleteCohortIdentity(from: store, appID: appID)
-            do {
-                try store.deleteData(forKey: Cohort.versionKey(appID: appID))
-                requiresVersionDeletion = false
-            } catch {
-                requiresVersionDeletion = true
-                log("Cohort version storage deletion failed.")
-            }
-        }
+        if captureOnly { return .notRequired }
+        guard let store = securedStore() else { return .failed }
+        return deleteCohortIdentity(from: store, appID: appID)
     }
 
-    private func resetCohortIdentifier() {
-        guard configuredForCohort, consentGranted, let appID = config?.appID else { return }
+    private func resetCohortIdentifier() -> CohortDeletionStatus {
+        guard configuredForCohort, consentGranted, let appID = config?.appID else { return .notRequired }
         cohortHash = nil
         discard()
-        if let store = securedStore(), deleteCohortIdentity(from: store, appID: appID),
-           !captureOnly, !optedOut, !stopped {
+        if captureOnly { return .notRequired }
+        guard let store = securedStore() else { return .failed }
+        let status = deleteCohortIdentity(from: store, appID: appID)
+        if status != .deleted { return status }
+        if !optedOut, !stopped {
             _ = resolveCohortHash()
         }
+        return .deleted
     }
 
-    private func deleteCohortIdentity(from store: any SecuredSeam, appID: String) -> Bool {
+    private func deleteCohortIdentity(from store: any SecuredSeam, appID: String) -> CohortDeletionStatus {
         do {
             try store.deleteData(forKey: Cohort.seedKey(appID: appID))
             requiresCohortDeletion = false
+            return .deleted
         } catch {
             requiresCohortDeletion = true
             log("Cohort install value deletion failed.")
+            return .failed
         }
-        return !requiresCohortDeletion
     }
 
     // MARK: - Automatic lifecycle events
 
     private func checkLaunchVersion() {
+        // Version history is read-only host-owned input, consulted in Cohort
+        // mode only. Zero-ID never emits these events, even with a host store.
         guard let config, let version = context?.appVersion, !checkedLaunchVersion, !optedOut, !stopped,
               config.options.automaticEvents.firstLaunchOfVersion || config.options.automaticEvents.update,
-              !configuredForCohort || consentGranted
+              configuredForCohort, consentGranted,
+              let store = config.options.versionStore
         else { return }
 
-        let previous: String?
-        if let host = config.options.versionStore {
-            previous = host.lastSeenVersion()
-            if !captureOnly, previous != version { host.saveLastSeenVersion(version) }
-        } else if configuredForCohort, !captureOnly, let store = securedStore() {
-            guard mailbox.canSend(cohortRevision: cohortRevision) else { return }
-            let key = Cohort.versionKey(appID: config.appID)
-            do {
-                if requiresVersionDeletion {
-                    try store.deleteData(forKey: key)
-                    requiresVersionDeletion = false
-                }
-                previous = try store.data(forKey: key).flatMap { String(data: $0, encoding: .utf8) }
-                if previous != version {
-                    let flags = config.options.automaticEvents
-                    let willEmitUpdate = flags.update && previous.flatMap(Cohort.majorMinor) != nil
-                    if flags.firstLaunchOfVersion || willEmitUpdate {
-                        guard resolveCohortHash() != nil else { return }
-                    }
-                    try store.storeData(Data(version.utf8), forKey: key)
-                }
-            } catch {
-                log("Cohort version storage unavailable.")
-                return
-            }
-        } else {
-            return
-        }
-
         checkedLaunchVersion = true
+        let previous = store.lastSeenVersion()
         guard previous != version else { return }
         if config.options.automaticEvents.firstLaunchOfVersion {
             emitAppEvent("app.firstLaunchOfVersion")

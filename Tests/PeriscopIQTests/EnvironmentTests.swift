@@ -90,15 +90,15 @@ struct EnvironmentTests {
         await test.engine.flush()
         #expect(store.saves.isEmpty)
 
-        test.engine.optOut()
-        try #require(await eventually { store.saves == [true] })
+        await test.engine.optOut()
+        try #require(store.saves == [true])
         test.track("blocked_event")
         await test.engine.flush()
         var requests = await test.transport.requests
         #expect(requests.count == 1)
 
-        test.engine.optIn()
-        try #require(await eventually { store.saves == [true, false] })
+        await test.engine.optIn()
+        try #require(store.saves == [true, false])
         test.track("resumed_event")
         await test.engine.flush()
         requests = await test.transport.requests
@@ -107,15 +107,15 @@ struct EnvironmentTests {
     }
 
     @Test func configureTimeOptOutStartsSuppressed() async throws {
-        let store = RecordingOptOutStore(loadValue: true)
-        let test = TestEngine(batchSize: 1, optOutStore: store)
+        let store = RecordingOptOutStore()
+        let test = TestEngine(batchSize: 1, optOutStore: store, optOutPreference: true)
         test.track("blocked_event")
         await test.engine.flush()
         #expect(await test.transport.requests.isEmpty)
-        #expect(store.saves.isEmpty) // a load at configure time is not a save
+        #expect(store.saves.isEmpty) // a host-supplied preference at configure time is not a save
 
-        test.engine.optIn()
-        try #require(await eventually { store.saves == [false] })
+        await test.engine.optIn()
+        try #require(store.saves == [false])
         await test.engine.flush()
 
         test.track("resumed_event")
@@ -128,13 +128,13 @@ struct EnvironmentTests {
         let test = TestEngine(batchSize: 2) // batch stays pending until flush
         test.track("buffered_event")
         #expect(await test.transport.requests.isEmpty) // buffered, not sent
-        test.engine.optOut()
+        await test.engine.optOut()
         test.track("after_opt_out")
         await test.engine.flush()
         // Nothing left to send; nothing buffered.
         #expect(await test.transport.requests.isEmpty)
 
-        test.engine.optIn()
+        await test.engine.optIn()
         test.track("resumed_event")
         await test.engine.flush()
         let requests = await test.transport.requests

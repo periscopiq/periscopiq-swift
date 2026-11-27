@@ -25,8 +25,9 @@ internal protocol EnvironmentProbe: Sendable {
 /// signal that is always certain; every other signal is a best-effort read of
 /// the host bundle.
 ///
-/// Preview: best-effort — the `XCODE_RUNNING_FROM_PREVIEW` marker (see the
-/// README, which documents this as overridable).
+/// Preview: best-effort — the `XCODE_RUNNING_FOR_PREVIEWS` marker Xcode sets
+/// in preview runtimes, with the older `XCODE_RUNNING_FROM_PREVIEW` marker
+/// retained as a harmless fallback.
 internal struct DefaultEnvironmentProbe: EnvironmentProbe {
 
     func environment() -> Environment {
@@ -49,7 +50,9 @@ internal struct DefaultEnvironmentProbe: EnvironmentProbe {
 
     func isPreview() -> Bool {
         #if canImport(SwiftUI)
-        return ProcessInfo.processInfo.environment["XCODE_RUNNING_FROM_PREVIEW"] != nil
+        let environment = ProcessInfo.processInfo.environment
+        return environment["XCODE_RUNNING_FOR_PREVIEWS"] != nil
+            || environment["XCODE_RUNNING_FROM_PREVIEW"] != nil
         #else
         return false
         #endif

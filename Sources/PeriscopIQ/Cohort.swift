@@ -6,7 +6,6 @@ import Foundation
 /// is sent. The install value is the only client-side secret the SDK persists.
 enum Cohort {
     static func seedKey(appID: String) -> String { "cohort.installValue." + appID }
-    static func versionKey(appID: String) -> String { "cohort.lastVersion." + appID }
 
     static func isInstallValue(_ value: String) -> Bool {
         value.utf8.count == 32 && value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }

@@ -22,9 +22,9 @@ struct StorageTests {
 
         // Full lifecycle: tracking → explicit flush → session end → opt-out →
         // opt-in → final flush.
-        test.engine.cohortConsent(granted: true)
-        test.engine.cohortConsent(granted: false)
-        test.engine.resetCohortIdentifier()
+        _ = await test.engine.cohortConsent(granted: true)
+        _ = await test.engine.cohortConsent(granted: false)
+        _ = await test.engine.resetCohortIdentifier()
         test.engine.foreground()
         test.track("view_a")
         test.track("feature_b")
@@ -32,9 +32,9 @@ struct StorageTests {
         test.engine.background()
         await test.engine.flush(background: true) // ends the session
 
-        test.engine.optOut()
+        await test.engine.optOut()
         await test.engine.flush()
-        test.engine.optIn()
+        await test.engine.optIn()
         await test.engine.flush()
 
         // The SDK itself invoked no storage seam — not once.
@@ -67,7 +67,7 @@ struct StorageTests {
         test.engine.foreground()
         test.track("before_consent")
         test.engine.info("theme", .token("dark"), ts: nil)
-        test.engine.resetCohortIdentifier()
+        _ = await test.engine.resetCohortIdentifier()
         test.engine.background()
         await test.engine.flush(background: true)
         #expect(recorder.allCalls.isEmpty)
@@ -96,9 +96,9 @@ struct StorageTests {
         await test.engine.flush()
         test.engine.background()
         await test.engine.flush(background: true)
-        test.engine.optOut()
+        await test.engine.optOut()
         await test.engine.flush()
-        test.engine.optIn()
+        await test.engine.optIn()
         await test.engine.flush()
 
         #expect(recorder.allCalls.isEmpty)

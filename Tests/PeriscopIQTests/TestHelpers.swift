@@ -225,6 +225,7 @@ struct TestEngine {
         optOutPreference: Bool = false,
         identifierSource: (any CohortIdentifierSource)? = nil,
         automaticEvents: AutomaticEvents? = nil,
+        isDebugBuild: Bool? = nil,
         context: ContextInfo = Self.context,
         contextOverride: (@Sendable () async -> ContextInfo?)? = nil,
         now: @escaping @Sendable () -> Date = { Date(timeIntervalSince1970: 1_764_145_273) },
@@ -257,6 +258,7 @@ struct TestEngine {
         let contextOverrideClosure = contextOverride
         let plainContext = context
         dependencies.context = contextOverrideClosure ?? { plainContext }
+        if let isDebugBuild { dependencies.isDebugBuild = { isDebugBuild } }
         dependencies.jitter = { $0 / 2 }
         dependencies.diagnostic = { diagnostics.append($0) }
         dependencies.environmentProbe = probe ?? TestProbe(isTestHarness: testHarness)

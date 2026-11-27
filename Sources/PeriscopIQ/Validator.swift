@@ -126,9 +126,14 @@ enum BatchValidator {
             return [BatchIssue(code: "E_PARSE", path: "")]
         }
 
-        let allowed = Set(["v", "appId", "env", "sdk", "privacyMode", "context", "events"])
+        let allowed = Set(["v", "appId", "env", "test", "sdk", "privacyMode", "context", "events"])
         if !Set(top.keys).isSubset(of: allowed) {
             errors.append(BatchIssue(code: "E_UNKNOWN_FIELD", path: ""))
+        }
+        if let test = top["test"], case .bool = test {
+            // The test marker is optional and true-only when emitted by the SDK.
+        } else if top["test"] != nil {
+            errors.append(BatchIssue(code: "E_TEST", path: "test"))
         }
 
         // v — required, literal 1

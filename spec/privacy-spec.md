@@ -226,6 +226,7 @@ which it is valid. This table MUST match `packages/schemas`' exported `ALLOWED_F
 | `v`                       | literal          | `1`                                                                                         | both                                                                                          |
 | `appId`                   | string           | `^app_[A-Za-z0-9_-]{8,64}$`                                                                 | both                                                                                          |
 | `env`                     | string           | `production`, `testflight`, `debug`                                                         | both                                                                                          |
+| `test`                     | boolean          | optional; when emitted by the SDK, `true`                                                   | batch-level test-traffic marker; otherwise omitted                                           |
 | `privacyMode`             | string           | `zero_id`, `cohort`                                                                         | both                                                                                          |
 | `sdk.name`                | string           | 1–64 characters                                                                             | both                                                                                          |
 | `sdk.version`             | string           | SemVer 2.0.0                                                                                | both                                                                                          |
@@ -264,6 +265,11 @@ The `env` field is a required envelope property and a rollup dimension. The allo
   monthly allowance are dropped with the reason code `E_DEBUG_ALLOWANCE_EXCEEDED` and reported in
   the ingest response and the per-app rejection counters. Debug data is retained far more briefly
   than production data.
+
+The optional batch-level `test` marker is independent of `env`. The Swift SDK emits `test: true`
+for test-mode traffic and omits the field otherwise; it never emits `false`. Debug builds resolve
+to test mode by default, while release and TestFlight builds (including simulator runs) do not
+unless the app explicitly enables test mode.
 
 The default query scope is `production`. Unknown `env` values are rejected at ingest (E_ENV).
 

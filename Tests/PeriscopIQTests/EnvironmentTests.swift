@@ -22,19 +22,16 @@ struct EnvironmentTests {
     func explicitEnvironmentOptionWinsOverDetection(
         probeEnv: Environment, explicit: Environment?, expected: String
     ) async throws {
+        var options = Self.options(environment: explicit)
+        options.testMode = false
         let test = TestEngine(
             batchSize: 1,
-            options: Self.options(environment: explicit),
+            options: options,
             probe: TestProbe(tag: probeEnv)
         )
         test.track("environment_probe")
         await test.engine.flush()
         let requests = await test.transport.requests
-        if expected == "debug" {
-            #expect(requests.isEmpty)
-            #expect(test.diagnostics.all == ["Event captured locally."])
-            return
-        }
         try #require(requests.count == 1)
         let envelope = try JSONDecoder().decode([String: JSONValue].self, from: requests[0].body)
         #expect(envelope["env"] == .string(expected))
@@ -49,7 +46,9 @@ struct EnvironmentTests {
     @Test(arguments: [true, false], [true, false])
     func testHarnessAndPreviewAreSuppressedWithoutNetwork(harness: Bool, preview: Bool) async throws {
         let probe = TestProbe(isTestHarness: harness, isPreview: preview)
-        let test = TestEngine(batchSize: 1, probe: probe)
+        var options = Options()
+        options.testMode = true
+        let test = TestEngine(batchSize: 1, options: options, probe: probe)
         test.track("sensitive_event")
         await test.engine.flush()
         let requests = await test.transport.requests
@@ -61,6 +60,44 @@ struct EnvironmentTests {
             // Not suppressed: the event is sent and tagged production.
             #expect(requests.count == 1)
         }
+    }
+
+    @Test(arguments: [
+        (nil, true, true),
+        (nil, false, false),
+        (true, false, true),
+        (false, true, false)
+    ])
+    func testModeDefaultsFromBuildAndExplicitValuesOverride(
+        override: Bool?, isDebugBuild: Bool, expected: Bool
+    ) async throws {
+        var options = Options()
+        options.testMode = override
+        let test = TestEngine(
+            batchSize: 1, options: options, probe: TestProbe(tag: .testflight),
+            isDebugBuild: isDebugBuild
+        )
+        test.track("test_mode")
+        await test.engine.flush()
+
+        let requests = await test.transport.requests
+        try #require(requests.count == 1)
+        let envelope = try JSONDecoder().decode([String: JSONValue].self, from: requests[0].body)
+        #expect(envelope["env"] == .string("testflight"))
+        let expectedMarker: JSONValue? = expected ? .bool(true) : nil
+        #expect(envelope["test"] == expectedMarker)
+    }
+
+    @Test func debugEnvironmentSendsWithTestMarker() async throws {
+        let test = TestEngine(batchSize: 1, probe: TestProbe(tag: .debug), isDebugBuild: true)
+        test.track("debug_event")
+        await test.engine.flush()
+
+        let requests = await test.transport.requests
+        try #require(requests.count == 1)
+        let envelope = try JSONDecoder().decode([String: JSONValue].self, from: requests[0].body)
+        #expect(envelope["env"] == .string("debug"))
+        #expect(envelope["test"] == .bool(true))
     }
 
     @Test func debugLoggingGateSkipsDiagnostics() async {

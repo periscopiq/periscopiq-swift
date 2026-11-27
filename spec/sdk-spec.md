@@ -41,6 +41,7 @@ wire schema (`batch.v1`, `v: 1`) in `packages/schemas`; the privacy-mode values 
 | `batchSize`            | integer, 1–100                                                                               | 25 events                      | No       |
 | `flushIntervalSeconds` | integer, 1–600                                                                               | 30                             | No       |
 | `debug`                | boolean                                                                                      | `false`                        | No       |
+| `testMode`             | boolean \| null                                                                             | automatic from build (`true` in DEBUG, `false` otherwise) | No |
 | `automaticEvents`      | partial map of `launch` / `foreground` / `firstLaunchOfVersion` / `update` booleans (see §4) | see §4                         | No       |
 | `preConsentCollection` | `.anonymous` \| `.none`                                                                      | `.anonymous`                   | No       |
 | `clientSalt`           | string (≤ 64 chars; empty by default) — client-side salt mixed into the cohort hash          | `""`                           | No       |
@@ -303,10 +304,15 @@ batches are not re-created, persisted, or replayed on next launch.
 - The durable SDK state in Cohort mode is the cohort identifier source (see `docs/privacy/spec.md`
   §3.1) plus whatever the app persists (opt-out, `preConsentCollection`). The identifier source is
   never transmitted — only its hash (§9).
-- Test/debug suppression: events MUST be captured but never sent when
-  (a) the SDK is configured with `debug: true` (events are kept in-memory and surfaced via debug
-  logging only), or (b) the environment is `debug` (or the run is inside a test harness — e.g.
-  `NODE_ENV=test` / `XCTest` / `JEST_WORKER_ID`). No network call is made in either case.
+- Capture-only suppression: events MUST be captured but never sent when the SDK is configured
+  with `debug: true`, or when running under XCTest or a SwiftUI preview. No network call is made
+  in those cases. An explicit app opt-out also always prevents delivery.
+- Test mode: `testMode: nil` resolves to `true` in DEBUG builds and `false` otherwise; an explicit
+  `true` or `false` overrides that default. When enabled, the batch envelope carries `"test": true`;
+  otherwise `test` is omitted. This marker is independent of `env`. Release builds, including
+  simulator and TestFlight builds, are not test traffic unless the app sets `testMode: true`.
+- Debug environments are sent normally and are not capture-only. DEBUG builds default to the
+  detected `debug` environment and send batches marked as test.
 - Environment detection: the SDK MUST detect the app's environment from `configure()` and MUST NOT
   use or infer it from device or network signals.
 - App backgrounding: `flush()` MUST be triggered on app-backgrounds/page-hide, and the SDK MUST NOT

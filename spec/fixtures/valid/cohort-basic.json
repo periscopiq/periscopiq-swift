@@ -19,7 +19,7 @@
       "type": "view",
       "name": "checkout",
       "ts": 1764145273,
-      "cohortHash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "cohortHash": "d65df89f702eec58ca3c7bf2001c9ffc7cd80553ae01d42a799ba26756142d96",
       "sessionSeq": 1
     },
     {
@@ -28,7 +28,7 @@
       "ts": 1764145273,
       "value": 7.5,
       "unit": "usd",
-      "cohortHash": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "cohortHash": "c7e7c55ab3b94e2ba2a234c9439f9d21377aec16d1f404d07ad78174b643f755",
       "sessionSeq": 2
     }
   ]

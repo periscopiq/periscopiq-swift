@@ -17,17 +17,18 @@ wire schema (`batch.v1`, `v: 1`) in `packages/schemas`; the privacy-mode values 
 
 ### 1.1 Public methods
 
-| Method                         | Description                                                                                   |
-| ------------------------------ | --------------------------------------------------------------------------------------------- |
-| `configure(options)`           | Configure the SDK for an app. Called once at app start (or at most once per app-id lifetime). |
-| `view(name, options?)`         | Send a `view` event.                                                                          |
-| `feature(name, options?)`      | Send a `feature` event.                                                                       |
-| `event(name, options?)`        | Send a generic `event`.                                                                       |
-| `value(name, value, options?)` | Send a `value` event carrying a numeric `value` (and optional `unit`).                        |
-| `info(name, value, options?)`  | Send an `info` event (configuration-state count).                                             |
-| `flush()`                      | Flush any buffered events immediately (idempotent).                                           |
-| `optOut()`                     | Permanently stop sending events (app-level opt-out).                                          |
-| `optIn()`                      | Re-enable sending after an opt-out.                                                           |
+| Method                         | Description                                                                                        |
+| ------------------------------ | -------------------------------------------------------------------------------------------------- |
+| `configure(options)`           | Configure the SDK for an app. Called once at app start (or at most once per app-id lifetime).      |
+| `view(name, options?)`         | Send a `view` event.                                                                               |
+| `feature(name, options?)`      | Send a `feature` event.                                                                            |
+| `event(name, options?)`        | Send a generic `event`.                                                                            |
+| `value(name, value, options?)` | Send a `value` event carrying a numeric `value` (and optional `unit`).                             |
+| `info(name, value, options?)`  | Send an `info` event (configuration-state count).                                                  |
+| `flush()`                      | Flush any buffered events immediately (idempotent).                                                |
+| `optOut()`                     | Permanently stop sending events (app-level opt-out — the app persists the choice).                 |
+| `optIn()`                      | Re-enable sending after an opt-out.                                                                |
+| `setUserIdentifier()`          | Optional cross-device cohort identifier source (Cohort mode; nil reverts to the platform default). |
 
 ### 1.2 `configure` options
 
@@ -41,6 +42,8 @@ wire schema (`batch.v1`, `v: 1`) in `packages/schemas`; the privacy-mode values 
 | `flushIntervalSeconds` | integer, 1–600                                                                               | 30                             | No       |
 | `debug`                | boolean                                                                                      | `false`                        | No       |
 | `automaticEvents`      | partial map of `launch` / `foreground` / `firstLaunchOfVersion` / `update` booleans (see §4) | see §4                         | No       |
+| `preConsentCollection` | `.anonymous` \| `.none`                                                                      | `.anonymous`                   | No       |
+| `clientSalt`           | string (≤ 64 chars; empty by default) — client-side salt mixed into the cohort hash          | `""`                           | No       |
 
 `privacyMode` defaults to `zero_id` for every new app (per `docs/privacy/spec.md` §1). Opting into
 Cohort mode MUST be granted and recorded server-side ([#31](#31)); the SDK MUST NOT switch an app
@@ -54,12 +57,22 @@ schema constants in `packages/schemas` are authoritative:
 
 - Event name: `^[a-z][a-z0-9_.]{0,63}$` — lowercase Latin letters, digits, underscores and
   periods, at most 64 characters (`NAME_REGEX`).
-- Event count: at most 100 events per batch (`MAX_EVENTS_PER_BATCH`).
+- Event count: at most 100 events per batch (`MAX_EVENTS_PER_BATCH`). The per-key quota
+  bucket admits exactly one maximal batch per burst window (100 events).
 - Batch size: at most 64 KiB of UTF-8 JSON per batch (`MAX_BATCH_BYTES`).
 - Params: at most 10 per event (`MAX_PARAMS_PER_EVENT`); key ≤ 32 characters
   (`MAX_PARAM_KEY_LENGTH`); string value ≤ 100 characters (`MAX_PARAM_VALUE_LENGTH`);
-  number/boolean values (finite numbers only).
-- `value` events: numeric `value` required; optional `unit` string ≤ 32 characters (`MAX_UNIT_LENGTH`).
+  number/boolean values (finite numbers only). Numbers follow the ingest field policy
+  ([`E_PARAM_VALUE`](../ingest/api.md#e_param_value)): integers below 2^24 (16,777,216) and
+  non-integer floats with |v| ≤ 1e12. Larger integers look like identifiers (phone numbers,
+  IPv4-as-integer) and are rejected.
+- **Number conventions:** send durations in **seconds** (unit `s`; integers cover up to
+  ~194 days, fractions such as `0.25` give sub-second precision), not milliseconds, which pass
+  2^24 after ~4.6 h. Send sizes in `kb` or `mb`, and money in minor units only when it stays
+  below 2^24 (otherwise major units with fractions). The SDK SHOULD apply the same check and
+  drop the param or event with a debug diagnostic rather than send it.
+- `value` events: numeric `value` required (same number policy); optional `unit` token
+  `^[a-z][a-z0-9_]{0,15}$` (≤ 16 characters, e.g. `s`, `kb`, `usd`, `item`).
 - `ts`: unix seconds (integer ≥ 0); a multiple of 60 in `zero_id` mode.
 - Context (`platform`, `osMajor`, `deviceClass`, `appVersion`, `locale`) MUST be supplied by the
   SDK per the platform it runs on; the SDK MUST NOT fabricate or guess these.
@@ -80,8 +93,9 @@ event(name, { ts?, params? }?)
 value(name, value, { ts?, params?, unit? }?)
 info(name, value, { ts? }?)
 flush(): Promise<void>
-optOut(): void   // persists the opt-out preference; discards any buffered events
+optOut(): void   // stops sending; the app (not the SDK) persists the preference
 optIn(): void    // re-enables sending after an opt-out
+setUserIdentifier(_: String?)  // cross-device identity (Cohort mode only); nil reverts to the platform default
 ```
 
 `ts` defaults to the current time; in `zero_id` mode the SDK MUST quantize it to a multiple of
@@ -278,13 +292,17 @@ batches are not re-created, persisted, or replayed on next launch.
 
 ## 8. Opt-out, debug and environment contract
 
-- `optOut()` MUST stop all sends in-process, discard any buffered events, and persist the
-  app-level preference in the app's standard preference store (e.g., UserDefaults / SharedPreferences).
-  The preference is read at every subsequent launch. This persists only the opt-out preference. The
-  Cohort install value (see `docs/privacy/spec.md` §3.1) is the only other durable SDK state — it is
-  the single client-side secret, is never transmitted, and is derived from only 16 random bytes
-  rendered as 32 lowercase hex characters.
-- `optIn()` MUST clear that preference and resume normal operation.
+- `optOut()` MUST stop all sends in-process and discard any buffered events. The SDK does NOT
+  persist the opt-out preference — **the app does** (e.g. UserDefaults / SharedPreferences); the SDK
+  reads it from the app's own storage on launch. The SDK may surface the state in-process only.
+- `optIn()` MUST clear the app-level preference (the app owns that) and resume normal operation.
+- **Per-app `preConsentCollection`** — an optional, per-app config option repurposed as an optional
+  strict "send nothing" mode: `.anonymous` (**default**: normal sending) | `.none` (the SDK sends
+  nothing until the app explicitly enables collection; the app persists that switch, not the SDK).
+  `.none` exists for strict jurisdictions — it is not a consent mechanism, it is a kill switch.
+- The durable SDK state in Cohort mode is the cohort identifier source (see `docs/privacy/spec.md`
+  §3.1) plus whatever the app persists (opt-out, `preConsentCollection`). The identifier source is
+  never transmitted — only its hash (§9).
 - Test/debug suppression: events MUST be captured but never sent when
   (a) the SDK is configured with `debug: true` (events are kept in-memory and surfaced via debug
   logging only), or (b) the environment is `debug` (or the run is inside a test harness — e.g.
@@ -297,25 +315,30 @@ batches are not re-created, persisted, or replayed on next launch.
 ## 9. Cohort identifier derivation
 
 Cohort mode derivation is pinned by the privacy spec (`docs/privacy/spec.md` §3.1–3.4) and
-`packages/privacy` (`deriveCohortInstallHash`, `hashCohortWithSalt`). The exact recipe:
+`packages/privacy` (`deriveCohortHash`, `hashCohortWithSalt`). The exact recipe:
 
 ```
-installValue (16 random bytes, 32 lowercase hex) never leaves the device
-cohortHash  = hex(SHA-256(utf8(installValue + appId)))
-saltedHash  = hex(HMAC-SHA-256(key = utf8(serverSalt[period]), message = utf8(cohortHash + appId)))
+identifier (platform source — §3.1) never leaves the device
+clientSalt (optional app-supplied salt string, default empty) never leaves the device
+cohortHash  = hex(SHA-256(utf8(identifier + clientSalt)))       // 64 lowercase hex
+saltedHash  = hex(HMAC-SHA-256(key = utf8(per-app secret), message = utf8(cohortHash + appId)))
               truncated to 32 lowercase hex characters (128 bits)
 ```
 
+`setUserIdentifier(_:)` supplies a cross-device identity; `nil` reverts to the platform default.
+`setUserIdentifier` + the identifier source are available in Cohort mode only — Zero-ID must never
+read or create either.
+
 **Test vectors** (computed with the production implementation in `packages/privacy`; pinned by a
 vitest test in the same package — do not change the algorithm or the vectors without bumping the
-wire schema). The install value encoding is pinned at 16 random bytes rendered as 32 lowercase hex
-characters.
+wire schema).
 
-| installValue                       | appId                              | cohortHash (64 hex)                                                | saltedHash (salt = `test-salt-2026-11-27`) |
-| ---------------------------------- | ---------------------------------- | ------------------------------------------------------------------ | ------------------------------------------ |
-| `000102030405060708090a0b0c0d0e0f` | `app_test000000000000000000000000` | `dc34740ee4583a37e598125639eb607413fe89ec85e123bb47e9d9f917450958` | `dddee2ee5d589a56f10eaa999a5524a3`         |
-| `f7c0a12345e8c8ba3dd786c074db5f2a` | `app_web000000000000000000000001`  | `fd723947774d6bac33a2d50a88ded8433a6b02536088d6b2496070690f07e48b` | `7c7cbf15625318ef95fcf1e9b44d040b`         |
-| `112233445566778899aabbccddee0011` | `app_beta000000000000000000000002` | `6512bc17e9dad557f4d555763e07650bb4eec399c705ce796de6f1541eb66f12` | `104216433479c3b0c2d5a71d85444e06`         |
+| identifier                          | clientSalt | appId                              | cohortHash (64 hex)                                                | saltedHash (per-app secret = `test-server-secret-2026-11-27`) |
+| ----------------------------------- | ---------- | ---------------------------------- | ------------------------------------------------------------------ | ------------------------------------------------------------- |
+| `000102030405060708090a0b0c0d0e0f`  | `""`       | `app_test000000000000000000000000` | `d65df89f702eec58ca3c7bf2001c9ffc7cd80553ae01d42a799ba26756142d96` | `db31138959ea24071791cadd98b73cd0`                            |
+| `f7c0a12345e8c8ba3dd786c074db5f2a`  | `""`       | `app_web000000000000000000000001`  | `c7e7c55ab3b94e2ba2a234c9439f9d21377aec16d1f404d07ad78174b643f755` | `6d6ed99bbe2a6320b2ba8ff411bac853`                            |
+| `112233445566778899aabbccddee0011`  | `""`       | `app_beta000000000000000000000002` | `200a8831031f20d52268aa4149b845c2036b23475eb709ea6abd2c332924ea05` | `29c72795f6a7ebfd9aa6d0ad895293a7`                            |
+| `5f3c2a1b4d8e0f6a9c2b5d7e8f0a1b2c3` | `e2c9f1a9` | `app_web000000000000000000000001`  | `d51d5c53540c1bcfabc1d87cac6ab400e897823027fc7a9e1c4fa74755e78207` | `5e80ceffe42af9473a9113d73a075554`                            |
 
 ## 10. An SDK MUST NEVER
 
@@ -331,5 +354,5 @@ characters.
 ## 11. References
 
 - Privacy spec: `docs/privacy/spec.md` (mode semantics, field table, guarantees)
-- Glossary: `docs/concepts/glossary.md` (ingest key, rollup, salt period)
+- Glossary: `docs/concepts/glossary.md` (ingest key, rollup, per-app secret)
 - Wire schema: `packages/schemas` (`batch.v1`)

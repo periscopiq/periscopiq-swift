@@ -19,14 +19,16 @@
       "type": "event",
       "ts": 1764145200,
       "name": "app.firstLaunchOfVersion",
-      "cohortHash": "0000000000000000000000000000000000000000000000000000000000000000"
+      "cohortHash": "200a8831031f20d52268aa4149b845c2036b23475eb709ea6abd2c332924ea05"
     },
     {
       "type": "event",
       "ts": 1764145200,
       "name": "app.update",
-      "params": { "fromVersion": "2.3" },
-      "cohortHash": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+      "params": {
+        "fromVersion": "2.3"
+      },
+      "cohortHash": "d51d5c53540c1bcfabc1d87cac6ab400e897823027fc7a9e1c4fa74755e78207"
     }
   ]
 }

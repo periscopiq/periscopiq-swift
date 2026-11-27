@@ -305,7 +305,7 @@
               },
               "unit": {
                 "type": "string",
-                "maxLength": 32
+                "maxLength": 16
               }
             },
             "required": ["type", "name", "ts", "value"],

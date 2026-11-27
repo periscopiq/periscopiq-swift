@@ -56,11 +56,40 @@ For every valid batch the server:
    values are never logged or stored; only the rule name and a per-app count are recorded.
    Documented precision/recall on the structural corpus (`packages/privacy/src/scrub.test.ts`):
    precision ≥ 0.95, recall ≥ 0.90.
+
+   **Embedded-identifier detection.** All identifier patterns are detected as substrings, not
+   only as whole-string matches: emails, IPv4 (substring, validated octets), IPv6 (full + compressed
+   forms and IPv4-mapped/compatible — validated by a small parser, not a loose `:` heuristic),
+   hyphenated UUIDs and bare 32-hex UUIDs, 32+ hex tokens, 24+ base64-charset tokens, JWT-like
+   tokens, URLs with a query string, 13–19-digit card-like runs with separators, phone numbers
+   (7–15 digits with a phone-like separator or a leading +) and 9+ digit runs. An identifier embedded
+   anywhere inside a string (an IP inside a longer label, an email in a note, a card run in a
+   label) is detected exactly like a whole-string match.
+
+   **Explicit typed field policies** (`packages/privacy/src/fields.ts`). Every persisted field
+   carries an explicit, typed policy — allowed type, grammar, max length and the PII/identifier
+   checks that apply: event name (wire grammar + identifier patterns), session feature names,
+   info name/value (grammar + identifier patterns), param keys (letter-led name grammar, max 32
+   chars, identifier-pattern checks — keys are names, not raw values), param values (string ≤ 100
+   chars with no embedded identifier pattern; finite, ranged numbers — integers below 2^24
+   (identifier-like 10+ digit runs and 32-bit IPv4-as-integer shapes are rejected), floats with
+   |v| ≤ 1e12; booleans), the value event's `unit` (token grammar `^[a-z][a-z0-9_]{0,15}$`), every
+   dims record (closed platform/device-class vocabularies, non-negative osMajor ≤ 999, semver-ish
+   appVersion, BCP 47-ish locale, ISO alpha-2 coarseRegion — or the `unknown` sentinel), the
+   `saltedHash` (32 lowercase hex), and `app.*` documented param values (`launch` ∈ `cold`/`warm`;
+   `fromVersion` a coarse `major.minor` bucket).
+
+   These policies are applied at the **single point before any sink write — the queue-message
+   build** (`apps/ingest/src/queue-messages.ts`). A structural hit is never silently stripped: the
+   event is rejected with the documented reason code ([docs/ingest/api.md](../ingest/api.md)), the
+   rest of the batch continues (per-event partial-accept), and the rejection is recorded in the
+   response counts and counters. A message that reaches the queue has been through this gate.
+
 5. Aggregates events into per-day aggregate rows only (§2.4). Raw events are never stored.
 
 ### 2.4 Storage granularity
 
-Zero-ID aggregates are stored per app, per UTC day, keyed by:
+Aggregates are stored per app, per UTC day, keyed by:
 
 ```
 (date, platform, osMajor, deviceClass, appVersion, locale, coarseRegion)
@@ -68,14 +97,16 @@ Zero-ID aggregates are stored per app, per UTC day, keyed by:
 
 Each row carries aggregate counters only (e.g. total events, events by `type`, and per-`name`
 breakdowns subject to §2.5 small-count suppression). Events themselves, `ts`, and any per-event
-detail are MUST NOT be persisted.
+detail are MUST NOT be persisted. Both privacy modes write the same identifier-free
+(Zero-ID-safe) aggregate rows — cohort rows carry no cohort hash, no unique counts and no
+per-event detail either.
 
 ### 2.5 Retention
 
-Zero-ID daily aggregate rows are retained for **400 days** (approximately 13 months), after which
-they are purged by the scheduled retention/purge job ([#32](#32)). Breakdowns whose contributing
-event count is below the small-count threshold (§2.6) are suppressed. Rows below the threshold MUST
-NOT appear in exports or public links.
+Daily aggregate rows (Zero-ID and Cohort alike) are retained for **400 days** (approximately 13
+months), after which they are purged by the scheduled retention/purge job ([#32](#32)).
+Breakdowns whose contributing event count is below the small-count threshold (§2.6) are
+suppressed. Rows below the threshold MUST NOT appear in exports or public links.
 
 ## 3. Anonymous Cohort mode (opt-in per app)
 
@@ -85,92 +116,104 @@ funnels) without ever identifying or linking a person. It is strictly opt-in per
 
 ### 3.1 Client storage allowed
 
-Client software MUST persist exactly one value: a random, app-scoped install value, generated on
-first launch. The encoding is pinned: **16 random bytes rendered as 32 lowercase hex characters**
-(`generateRandomBytes(16)` → `hex`, per [§3.2](#32-client-side-derivation-cohort-hash)). It is
-intended to be strictly distinguishable per app and MUST NOT be transmitted. It is the only
-persistent client state in Zero-ID or Cohort mode.
+Client software in Cohort mode persists the app's cohort identifier source — the raw identifier
+the local hash is derived from:
 
-The app-scoped install value is stored in the platform's standard app-storage mechanism (Keychain /
-secure preferences / local storage) and MUST NOT be used to derive or transmit any other
-identifier.
+- **iOS, tvOS, visionOS**: `UIDevice.current.identifierForVendor` (IDFV). If IDFV is not available
+  yet (before the first unlock), the SDK falls back to a fixed string derived from the platform and
+  the app version — documented as not unique per user until IDFV resolves, and resolved once at
+  startup.
+- **watchOS**: `WKInterfaceDevice.current().identifierForVendor`, with the same fallback.
+- **macOS**: a random UUID, generated once and persisted in a UserDefaults suite scoped to the app ID.
+- **Linux / other**: a static string derived from the platform and the app version — documented as
+  not unique per user.
+
+An optional `setUserIdentifier(_:)` lets the app supply a cross-device identity; `nil` reverts to the
+platform default. The raw identifier MUST NOT be transmitted — only the hash of it (§3.2). The
+persistent client state is otherwise Zero-ID-compliant (no events, no other identifiers).
+
+Zero-ID mode persists nothing durable (§2.1).
 
 ### 3.2 Client-side derivation (cohort hash)
 
 On the client, for each event the SDK computes:
 
 ```
-cohortHash = hex(SHA-256(utf8(installValue + appId)))
+cohortHash = hex(SHA-256(utf8(identifier + clientSalt)))
 ```
 
-and sends it in the event's `cohortHash` field (64 lowercase hex characters). The client MUST NOT
-send the install value or any other identifier itself. The envelope's `appId` IS sent with every
-batch — it is a required wire-schema envelope field ([#12](#12)) and is explicitly permitted; it is
-never used to identify a user.
+where `identifier` is the platform-level identifier source (§3.1) and `clientSalt` is an optional
+app-supplied salt string (empty by default). The output is **64 lowercase hex characters**, sent in
+the event's `cohortHash` field. The client MUST NOT send the identifier or any other identifier
+itself. The envelope's `appId` IS sent with every batch — it is a required wire-schema envelope
+field ([#12](#12)) and is explicitly permitted; it is never used to identify a person.
 
 ### 3.3 Server-side derivation (salted re-hash)
 
-On the server, every `cohortHash` is re-hashed with the per-org salt for the event's own period:
+On the server, every `cohortHash` is re-hashed with the app's **per-app secret server salt**:
 
 ```
-saltedHash = hex(HMAC-SHA-256(key = utf8(salt), message = utf8(cohortHash + appId)))
+saltedHash = hex(HMAC-SHA-256(key = utf8(per-app secret), message = utf8(cohortHash + appId)))
              truncated to 32 lowercase hex characters (128 bits)
 ```
 
-The server stores the truncated `saltedHash`, never the `cohortHash` and never the install value
-([#29](#29)). The `appId` is mixed into the message so that the same client hash yields different
-stored values across apps. The salted hash is what powers DAU/MAU, retention curves and funnels.
-Only scrubbed and re-hashed values may enter any durable sink — see
-[docs/infra/services.md](../infra/services.md) §Durable-sink guarantees.
+The per-app secret is 32 random bytes (64 lowercase hex), generated on app creation (and on the
+first cohort batch for any app missing one — see the scheduled backfill), encrypted at rest with
+AES-GCM (256-bit key from the `SALT_ENCRYPTION_KEY` secret) and **stored only in the control-plane
+D1** (`app_secrets`). It is never shared with, shown to or returned to the customer — no API,
+dashboard, export or log ever returns it. The server stores the truncated `saltedHash`, never the
+`cohortHash` and never the identifier ([#29](#29)). The `appId` is mixed into the message so that
+the same client hash yields different stored values across apps. The salted hash is what powers
+DAU/WAU/MAU, retention curves and funnels. Only scrubbed and re-hashed values may enter any durable
+sink — see [docs/infra/services.md](../infra/services.md) §Durable-sink guarantees.
 
-### 3.4 Salt lifetime and rotation
+### 3.4 Per-app secret lifetime
 
-Salts are per-**org** (one per-org salt per period, not per app) and rotate by UTC period. The
-same salt is used for every event in the period the caller is allowed to see:
+The per-app secret is **per app** (not per org, not per period) and **stable over time** — it does
+not rotate. The same secret is used for every cohort event for that app, so the stored `saltedHash`
+is stable and retention cohorts / monthly active users work across periods.
 
-| Analysis | Salt period         | Salt rotation                 | Retention per period                             |
-| -------- | ------------------- | ----------------------------- | ------------------------------------------------ |
-| DAU      | Daily (UTC day)     | Rotated at UTC midnight       | 31 days (destroyed at end of retention window)   |
-| MAU      | Monthly (UTC month) | Rotated at UTC month boundary | 13 months (destroyed at end of retention window) |
+The per-app secret is:
 
-**WAU (weekly) is not yet implemented** — the scheduled rotation job ([#30](#30)) generates only
-daily and monthly salts. §3.5 retains the weekly period as a future addition; no weekly salt is
-created or destroyed by the current job.
+- seeded from `crypto.getRandomValues` at app creation (and lazily — by the ingest read path or
+  the scheduled backfill — for any app missing one, e.g. apps created before this change);
+- 32 random bytes (64 lowercase hex);
+- encrypted at rest with AES-GCM (256-bit key from the `SALT_ENCRYPTION_KEY` secret), stored in the
+  control-plane D1 (`app_secrets`) — never in KV, backups, logs, exports or any API response;
+- destroyed on app deletion ([#34](#34)) — the app row, its keys, its counters and its per-app
+  secret are all removed in the same operation, so no remaining cohort hash is linkable to the
+  deleted app.
 
-The salt for a given period is generated by the salt-rotation service ([#30](#30)) — 32 random bytes
-(64 hex characters) from `crypto.getRandomValues`, encrypted at rest with AES-GCM (256-bit key from
-the `SALT_ENCRYPTION_KEY` secret) — kept in server-side storage only (control-plane D1; never
-anywhere else), and **destroyed at the end of the retention window** (`period_end + 31 days` for
-daily, `period_end + 13 months` for monthly). Deletion is verified by a post-delete re-read, and the
-destruction is recorded with the period only — never the value. Expired salts MUST NOT be retained
-in any form — neither in caches, backups, or logs.
+Retention of the **cohort aggregate data** (not the secret) is enforced by deleting rows — the
+scheduled retention/purge job ([#32](#32)) — with retention windows per §3.6. The secret itself has
+no time-based retention: it exists as long as the app exists. Rotating the secret on a schedule is
+deliberately not done — it would break retention cohorts and MAU/WAU analysis; retention is
+enforced by deleting the rows (M2, #32), not by rotating the secret.
 
-**Salt selection for late batches ([#12](#12)):** the salt used for any event is the salt for that
-event's own period (the UTC day for DAU analysis, the UTC month for MAU analysis). An event whose
-own-period salt is missing — because the period has lapsed, the rotation job has not run, or the
-salt was destroyed — fails closed: its cohort data is dropped, and aggregate counts are still
-recorded. The ingest worker never guesses, borrows or falls back to a different period's salt.
+### 3.5 What the stable salted hash permits
 
-### 3.5 What each rotation period permits
+The stable per-app secret means `saltedHash` is the same value for the same underlying cohort every
+day/month — cross-period analysis works by design:
 
-- **DAU (daily salt)** — distinct `saltedHash` values per UTC day; current-month activity
-  surfaces. Per-day DAU rows retained 31 days.
-- **MAU (monthly salt)** — distinct `saltedHash` values per UTC month; absolute retention curves
-  and funnels anchored to the month that defines the window. Retained 13 months.
-- **WAU (weekly salt)** — _not yet implemented._ Distinct `saltedHash` values per UTC week; absolute
-  retention curves anchored to the week that defines the window. Retained 26 weeks. A weekly salt
-  and its rotation job land with a future issue; until then no weekly analysis is available.
-- **Retention curves** — only computable within a single salt window; cross-window retention is
-  impossible by design (salts destroyed at retention end).
+- **DAU** — distinct `saltedHash` values per UTC day; current-month activity surfaces. Per-day DAU
+  rows retained 31 days.
+- **MAU** — distinct `saltedHash` values per UTC month; absolute retention curves and funnels
+  anchored to the month that defines the window. Retained 13 months.
+- **WAU** — distinct `saltedHash` values per UTC week; absolute retention curves anchored to the
+  week that defines the window. Retained 26 weeks.
+- **Retention curves** — computable across windows: the same stable `saltedHash` for the same
+  cohort links the day/week/month rows.
 - **Funnels** — stage sequences (e.g. `view` → `feature` → `event`) computed from `saltedHash`
-  event sequences within a single salt window. Funnels spanning a salt rotation are not supported.
+  event sequences across windows.
 - Zero-ID mode permits none of these analyses (no cohort data is stored at all).
 
 ### 3.6 Retention
 
-Cohort aggregate rows and salts are retained exactly per the §3.4 table. Per-app deletion
-([#34](#34)) erases salts, aggregate rows and audit logs for that app within 30 days of the
-request with verified purge.
+Cohort aggregate rows are retained per the §3.5 windows (DAU 31 days, MAU 13 months, WAU 26 weeks)
+with the retention/purge job deleting rows past the window — deletion, not salt destruction, is the
+mechanism (the secret is not time-limited). Per-app deletion ([#34](#34)) erases the per-app secret,
+aggregate rows and audit logs for that app within 30 days of the request with verified purge;
+deleting the secret makes every remaining cohort hash unlinkable to the app.
 
 ## 4. Field table (wire schema v1 allow-list)
 
@@ -200,7 +243,7 @@ which it is valid. This table MUST match `packages/schemas`' exported `ALLOWED_F
 | `events[].params`         | object           | key ≤ 32 characters, ≤ 10 entries, value `string` ≤ 100 chars / finite `number` / `boolean` | both                                                                                          |
 | `events[].value`          | number           | finite number                                                                               | `value` events only                                                                           |
 | `events[].value` (info)   | boolean / string | boolean, or short enum token `^[a-z0-9][a-z0-9_.-]{0,31}$` (max 32 characters)              | `info` events only                                                                            |
-| `events[].unit`           | string           | ≤ 32 characters                                                                             | `value` events only                                                                           |
+| `events[].unit`           | string           | ≤ 16 characters, token `^[a-z][a-z0-9_]{0,15}$`                                             | `value` events only                                                                           |
 | `events[].cohortHash`     | string           | 64 lowercase hex characters                                                                 | `cohort` mode only; rejected in `zero_id`                                                     |
 | `events[].sessionSeq`     | integer          | ≥ 0                                                                                         | `cohort` mode only; rejected in `zero_id` and never on `session`/`info` events                |
 
@@ -249,7 +292,7 @@ group) and `rollup_sessions_features_daily` (per-feature sessions-per-day, same 
 `rollup_sessions_batches` idempotency ledger. Both are Zero-ID-safe in both modes — they hold
 bucketed counts only, never identifiers, never salted hashes, never per-session records. In
 cohort mode the HTTP ingest path still enforces the cohort rules (`cohortHash` required,
-own-period salt required), but no salted hash is ever derived or stored for a session event.
+per-app secret required), but no salted hash is ever derived or stored for a session event.
 
 **Guarantees.**
 
@@ -288,7 +331,7 @@ stringified before the checks) — a hit on either drops the whole event with `E
 (name, value) per UTC day, per coarse-dimension group) plus the `rollup_info_batches`
 idempotency ledger. Both are Zero-ID-safe in both modes — they hold aggregate counts only, never
 identifiers, never salted hashes, never per-event records. In cohort mode the HTTP ingest path
-still enforces the cohort rules (`cohortHash` required, own-period salt required), but no salted
+still enforces the cohort rules (`cohortHash` required, per-app secret required), but no salted
 hash is ever derived or stored for an info event.
 
 **Guarantees.**
@@ -394,6 +437,8 @@ Anonymous Cohort mode (proposed):
   to a person)
 - Data Not Linked to You: Aggregate cohort statistics (DAU/WAU/MAU, retention curves, funnels)
 - Purposes: App Functionality, Analytics (app performance)
+- **Privacy nutrition label:** the cohort identifier → **Identifiers** section, **Device ID** or
+  **User ID for Analytics** (the exact mapping is counsel's call — proposed position, not final)
 - Tracking: **Not used for tracking** — the cohort hash is not an advertising identifier; counsel
   must confirm this positioning in the App Store metadata
 
@@ -430,16 +475,21 @@ terminal-equipment state beyond what is strictly necessary to run the SDK in-mem
 Art. 5(3), this position does not require a separate consent or disclosure framework beyond what the
 app's standard privacy policy already provides.
 
-Anonymous Cohort mode (proposed): **The SDK stores the install value on the terminal.** That is
-access to terminal-equipment storage for something beyond what is strictly necessary for the
-service, so:
+Anonymous Cohort mode (proposed): **The SDK stores the cohort identifier source on the terminal**
+(the platform-level identifier source from §3.1 — IDFV / UUID / static string, or an optional app-
+supplied cross-device identifier). That is access to terminal-equipment storage for something
+beyond what is strictly necessary for the service, so:
 
-- The app's privacy policy MUST describe the install value, the cohort hash, and the salted
+- The app's privacy policy MUST describe the cohort identifier, the cohort hash, and the salted
   re-hash at the level of "an app-scoped pseudonymous identifier used to measure product usage".
-- A lawful basis (e.g. legitimate interest or consent) for the install-value storage MUST be
+- A lawful basis (e.g. legitimate interest or consent) for the cohort identifier storage MUST be
   documented before Cohort mode is enabled for an app, and the position flips from "no consent
   required" to "consent or legitimate-interest substantiation required".
-- A delete/reset path MUST be offered (the SDK's `optOut` + a deletion control in the app).
+- A delete/reset path MUST be offered (the SDK's `optOut` — the app persists the choice — plus a
+  deletion control in the app).
+- The legal basis is the developer's decision; counsel MUST confirm it. EDPB Guidelines 2/2023 v2
+  read "access" broadly — strict markets MAY use the per-app `preConsentCollection: .none` mode
+  (the SDK sends nothing until the app explicitly enables collection).
 
 **These are proposed positions pending legal review. All of §6 requires counsel sign-off.**
 
@@ -449,25 +499,25 @@ Each guarantee below is phrased as a testable statement and linked to the issue 
 These are the acceptance criteria for the privacy architecture; a change that breaks one fails
 review.
 
-| ID              | Guarantee (testable statement)                                                                                                                                                                                                                                                                               | Enforcing issue |
-| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------- |
-| PRIV-ZIP-001    | After deploy, application code paths in the ingest worker and API never log, persist, or transmit a raw IP address; a request's only network-derived signal is `request.cf.country`                                                                                                                          | #25             |
-| PRIV-META-001   | Events are normalized to the coarse buckets defined by the wire schema (ts a multiple of 60 in zero_id; platform/osMajor/deviceClass/appVersion/locale per schema) or dropped                                                                                                                                | #26             |
-| PRIV-PII-001    | Event `name` and `params` (and for `info` events the `value`) are structurally validated and scrubbed against a structural PII pattern list before any persistence; violations are rejected, never sanitized into place                                                                                      | #27             |
-| PRIV-SCHEMA-001 | Batches are rejected at every level for unknown fields (`v`, `appId`, `env`, `sdk`, `privacyMode`, `context`, `events[]`, `params`) — the wire schema is closed                                                                                                                                              | #28             |
-| PRIV-WIRE-001   | Every batch conforms to `batch.v1`: `v` literal 1, `appId` matches `^app_[A-Za-z0-9_-]{8,64}$`, env/platform/deviceClass/locale enums, semver grammar, event-count ≤ 100, ≤ 64 KiB, name grammar, params limits, coarse `ts` in zero_id                                                                      | #37             |
-| PRIV-COH-001    | In cohort mode, every event carries a 64-hex `cohortHash` computed as `SHA-256(utf8(installValue + appId))` and the server stores `HMAC-SHA-256(key = salt, message = utf8(cohortHash + appId))` truncated to 32 lowercase hex — never the install value, never the raw cohortHash                           | #29             |
-| PRIV-SALT-001   | Per-org salts rotate per UTC period (daily/monthly implemented; weekly pending), are generated from `crypto.getRandomValues`, encrypted at rest (AES-GCM) with the per-org key secret, are destroyed at the end of their retention window, and expired salts are never retained in any form                  | #30             |
-| PRIV-KEY-001    | Ingest keys use `pq_ing_<env>_<random>` (SHA-256 hash stored only) and resolve to a per-app record (appId, org, privacy mode, schema mode, plan tier, status) via the KV cache without a D1 round trip on the hot path; a revoked key is rejected within the propagation window                              | #39             |
-| PRIV-ENV-001    | The `env` field is `production`, `testflight` or `debug` (any other value rejected); debug events never consume production quota, are dropped (reason code `E_DEBUG_ALLOWANCE_EXCEEDED`) beyond the per-month debug allowance of 10% of the plan's monthly event limit, and never leak into production scope | #49             |
-| PRIV-SINK-001   | Only scrubbed and re-hashed values may enter any durable sink (EVENTS_QUEUE, ARCHIVE, DLQ) — raw wire batches and raw Zero-ID events never enter a sink                                                                                                                                                      | #13/#38/#40     |
-| PRIV-SALT-002   | The salt used for an event is the salt for that event's own UTC period; a missing or expired own-period salt fails closed (cohort data dropped, aggregate counts still recorded) — never a fallback to another period's salt                                                                                 | #12/#30         |
-| PRIV-MODE-001   | `apps.privacy_mode` accepts `zero_id` and `cohort` only; new apps default to `zero_id`; a mode switch takes effect for new batches and is recorded in audit                                                                                                                                                  | #31             |
-| PRIV-RET-001    | Retention is enforced per mode (§2.5 and §3.6); retained rows are scoped to the active retention window and expired rows are purged by the scheduled retention job                                                                                                                                           | #32             |
-| PRIV-SMALL-001  | Aggregates with fewer than 5 contributing events are suppressed (or shown as "<5") in breakdowns, exports and public links                                                                                                                                                                                   | #33             |
-| PRIV-DEL-001    | App/organization deletion removes all per-app data (salts, aggregate rows, audit logs) within 30 days, with a verified purge record                                                                                                                                                                          | #34             |
-| PRIV-EU-001     | EU-region data remains physically in the EU for storage and processing (incl. daily aggregates and salts), verified by EU routing tests                                                                                                                                                                      | #35             |
-| PRIV-NAME-001   | Public copy uses Zero-ID / `zero_id` / `zeroId` only; the competitor name never appears outside allow-listed competitor references                                                                                                                                                                           | #174            |
+| ID              | Guarantee (testable statement)                                                                                                                                                                                                                                                                                                                                                                                                                                        | Enforcing issue |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------- |
+| PRIV-ZIP-001    | After deploy, application code paths in the ingest worker and API never log, persist, or transmit a raw IP address; a request's only network-derived signal is `request.cf.country`. Identifier-bearing fields — including IPs embedded anywhere inside a string — are detected and rejected/dropped before any sink write (see the field-policy section of §2.3 and the privacy audit)                                                                               | #25             |
+| PRIV-META-001   | Events are normalized to the coarse buckets defined by the wire schema (ts a multiple of 60 in zero_id; platform/osMajor/deviceClass/appVersion/locale per schema) or dropped                                                                                                                                                                                                                                                                                         | #26             |
+| PRIV-PII-001    | Event `name`, `params` (keys AND values, including embedded identifiers anywhere inside a string) and — for `info` events the `value`, for `session` events the `features`, for `value` events the `unit` and `value`, and for `cohort` events the truncated `saltedHash` — are structurally validated and scrubbed against the structural PII pattern list before any persistence; violations are rejected with a documented reason code, never sanitized into place | #27             |
+| PRIV-SCHEMA-001 | Batches are rejected at every level for unknown fields (`v`, `appId`, `env`, `sdk`, `privacyMode`, `context`, `events[]`, `params`) — the wire schema is closed                                                                                                                                                                                                                                                                                                       | #28             |
+| PRIV-WIRE-001   | Every batch conforms to `batch.v1`: `v` literal 1, `appId` matches `^app_[A-Za-z0-9_-]{8,64}$`, env/platform/deviceClass/locale enums, semver grammar, event-count ≤ 100, ≤ 64 KiB, name grammar, params limits, coarse `ts` in zero_id                                                                                                                                                                                                                               | #37             |
+| PRIV-COH-001    | In cohort mode, every event carries a 64-hex `cohortHash` computed as `SHA-256(utf8(identifier + clientSalt))` and the server stores `HMAC-SHA-256(key = per-app secret, message = utf8(cohortHash + appId))` truncated to 32 lowercase hex — never the identifier, never the raw cohortHash, never the per-app secret                                                                                                                                                | #29             |
+| PRIV-SALT-001   | Per-app secrets are generated from `crypto.getRandomValues` (on app creation), encrypted at rest (AES-GCM) with the `SALT_ENCRYPTION_KEY` secret, never stored or surfaced in any form other than the encrypted row, and destroyed on app deletion                                                                                                                                                                                                                    | #30             |
+| PRIV-KEY-001    | Ingest keys use `pq_ing_<env>_<random>` (SHA-256 hash stored only) and resolve to a per-app record (appId, org, privacy mode, schema mode, plan tier, status) via the KV cache without a D1 round trip on the hot path; a revoked key is rejected within the propagation window                                                                                                                                                                                       | #39             |
+| PRIV-ENV-001    | The `env` field is `production`, `testflight` or `debug` (any other value rejected); debug events never consume production quota, are dropped (reason code `E_DEBUG_ALLOWANCE_EXCEEDED`) beyond the per-month debug allowance of 10% of the plan's monthly event limit, and never leak into production scope                                                                                                                                                          | #49             |
+| PRIV-SINK-001   | Only scrubbed and re-hashed values may enter any durable sink (EVENTS_QUEUE, ARCHIVE, DLQ) — raw wire batches and raw Zero-ID events never enter a sink. The typed field policies (§2.3, field policies) are applied at the single point before any sink write — the queue-message build — and a structural hit rejects the event rather than silently stripping it                                                                                                   | #13/#38/#40     |
+| PRIV-SALT-002   | The cohort event is re-hashed with the app's own per-app secret — never another app's or a fallback; a missing/undecryptable per-app secret fails closed (the cohort batch is rejected outright, never partially accepted)                                                                                                                                                                                                                                            | #12/#30         |
+| PRIV-MODE-001   | `apps.privacy_mode` accepts `zero_id` and `cohort` only; new apps default to `zero_id`; a mode switch takes effect for new batches and is recorded in audit                                                                                                                                                                                                                                                                                                           | #31             |
+| PRIV-RET-001    | **Enforced from M2 ([#32](#32)); not enforced in M1 (owner decision, 2026-11-27).** Retention is enforced per mode (§2.5 and §3.6); retained rows are scoped to the active retention window and expired rows are purged by the scheduled retention job                                                                                                                                                                                                                | #32             |
+| PRIV-SMALL-001  | Aggregates with fewer than 5 contributing events are suppressed (or shown as "<5") in breakdowns, exports and public links                                                                                                                                                                                                                                                                                                                                            | #33             |
+| PRIV-DEL-001    | App/organization deletion removes all per-app data (per-app secrets, aggregate rows, audit logs) within 30 days, with a verified purge record                                                                                                                                                                                                                                                                                                                         | #34             |
+| PRIV-EU-001     | EU-region data remains physically in the EU for storage and processing (incl. daily aggregates and per-app secrets), verified by EU routing tests                                                                                                                                                                                                                                                                                                                     | #35             |
+| PRIV-NAME-001   | Public copy uses Zero-ID / `zero_id` / `zeroId` only; the competitor name never appears outside allow-listed competitor references                                                                                                                                                                                                                                                                                                                                    | #174            |
 
 The #163 privacy audit closes the enforcement loop for these guarantees: it sends realistic traffic through the real ingest handler and scans every store and surface — see [docs/security/privacy-audit.md](../security/privacy-audit.md).
 
@@ -483,8 +533,8 @@ rejected with `E_MODE_MISMATCH` (#31, enforced at the edge via the KV record).
   change **pending** in `privacy_mode_changes` and sets `apps.pending_privacy_mode`
   / `apps.pending_effective_at` on the app. The app row keeps `privacyMode = "zero_id"`
   until the change goes live.
-- **Effective at the start of the next (daily) salt period** — computed from the
-  salt service's `periodFor("daily", now).end`. The KV record and every ingest
+- **Effective at the start of the next UTC day** — computed from the service's
+  `periodFor("daily", now).end`. The KV record and every ingest
   edge check then switch to `cohort`; cohortHash fields become valid in batches.
 - The scheduled cron in `apps/ingest` (`applyPendingModeChanges`, called from the
   `scheduled` handler) flips the app row to the pending mode once the effective
@@ -503,11 +553,11 @@ rejected with `E_MODE_MISMATCH` (#31, enforced at the edge via the KV record).
 
 ### 8.3 What is purged on Cohort → Zero-ID
 
-| Sink             | Handling                                                                                                                                                                                                                                                                                                                                                        |
-| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| D1 rollups       | Cohort-derived rows (cohort-only rollup tables/columns, e.g. a future unique-count table) — deleted for the app by the purge seam in `apps/api/src/cohort-purge.ts`. Today no cohort-derived rollup table exists, so the purge is a documented no-op; Zero-ID rollup rows are **never** touched.                                                                |
-| Archive (R2)     | **Owner follow-up.** The archive layout (`<env>/<date>/<orgId>/<appId>/<batchId>.ndjson`) does not encode the record kind in the key, so cohort-kind files cannot be listed by prefix without also listing Zero-ID files for the app — the purge would delete Zero-ID data. A layout change (kind in the key, e.g. `<batchId>.cohort.ndjson`) is the clean fix. |
-| Analytics Engine | **Owner follow-up (documented).** AE has no delete API and no per-index retention control; cohort data points age out on the rolling 90-day ad-hoc window. No purge is attempted.                                                                                                                                                                               |
+| Sink             | Handling                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| D1 rollups       | Cohort-derived rows (cohort-only rollup tables/columns, e.g. a future unique-count table) — deleted for the app by the purge seam in `apps/api/src/cohort-purge.ts`. The shared Zero-ID-safe rollup tables (e.g. `rollup_hourly`, `rollup_params_daily`) carry **cohort-derived** rows too, but those rows are aggregate-only and identifier-free in both modes, so the purge never deletes them either; only a cohort-only table is ever purged. |
+| Archive (R2)     | **Owner follow-up.** The archive layout (`<env>/<date>/<orgId>/<appId>/<batchId>.ndjson`) does not encode the record kind in the key, so cohort-kind files cannot be listed by prefix without also listing Zero-ID files for the app — the purge would delete Zero-ID data. A layout change (kind in the key, e.g. `<batchId>.cohort.ndjson`) is the clean fix.                                                                                   |
+| Analytics Engine | **Owner follow-up (documented).** AE has no delete API and no per-index retention control; cohort data points age out on the rolling 90-day ad-hoc window. No purge is attempted.                                                                                                                                                                                                                                                                 |
 
 ### 8.4 Audit trail
 
@@ -524,7 +574,7 @@ A mode change reaches the edge through the same path as key revocation: the
 per-isolate KV cache holds a positive entry for ~5 seconds and KV's own
 eventual-consistency window is < 60s — treat ~5s + KV propagation as the upper
 bound, not a guarantee. Zero-ID → Cohort changes land at the start of the next
-salt period regardless of when the change was requested.
+UTC day regardless of when the change was requested.
 
 ## 9. Open legal questions
 
@@ -539,9 +589,9 @@ in the App Store / Play Console metadata.
    apply to a pseudonymous app-scoped cohort identifier? (Owner: Spyros + external counsel.)
 3. **ATT scope for Zero-ID and Cohort modes.** Is a no-advertising-identifier posture sufficient in
    both modes? (Owner: Spyros + external counsel.)
-4. **ePrivacy Art. 5(3) consent basis for the install value.** Is the install-value storage lawful
-   under a legitimate-interest substantiation, or does it require consent and a consent banner?
-   (Owner: Spyros + external counsel.)
+4. **ePrivacy Art. 5(3) consent basis for the cohort identifier.** Is the identifier storage
+   lawful under a legitimate-interest substantiation, or does it require consent and a consent
+   banner? (Owner: Spyros + external counsel.)
 5. **Data-processing location and EU routing.** Confirm the EU-routing posture in §7's PRIV-EU-001
    is consistent with the actual hosting region and any planned hosting changes. (Owner: Spyros +
    external counsel.)

@@ -183,9 +183,9 @@ public struct Options: Sendable {
 /// Diagnostics are never collected by default. The server also requires the
 /// app's `diagnostics_enabled` setting to be enabled before accepting them.
 public struct DiagnosticsOptions: Sendable, Equatable {
-    /// Report time from SDK configuration until the first foreground activation.
+    /// Report time from process start until the first foreground activation of a user-visible launch.
     public var launchTime = false
-    /// Detect and report main-thread stalls on Apple platforms.
+    /// Detect and report main-thread stalls on Apple platforms. Takes precedence over `metricKit` hang reports.
     public var mainThreadHangs = false
     /// Receive MetricKit hang diagnostics where MetricKit is available.
     public var metricKit = false

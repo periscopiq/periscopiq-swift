@@ -588,17 +588,6 @@ enum BatchValidator {
             guard case let .object(obj) = raw, case .string(let name) = obj["name"] else { continue }
             guard name.hasPrefix(appNamespacePrefix) else { continue }
             let prefix = "events.\(index)"
-            if name == "app.launch_time" || name == "app.hang" {
-                let bucket: String?
-                if case .string(let value) = obj["durationBucket"] { bucket = value } else { bucket = nil }
-                if obj["type"] == .string("value"), let bucket, durationHistogramBuckets.contains(bucket),
-                   obj["value"] == nil, obj["unit"] == nil, obj["params"] == nil
-                {
-                    continue
-                }
-                errors.append(BatchIssue(code: "E_RESERVED_NAME", path: "\(prefix).name"))
-                continue
-            }
             guard let spec = appEventSpec(name) else {
                 errors.append(BatchIssue(code: "E_RESERVED_NAME", path: "\(prefix).name"))
                 continue
@@ -687,9 +676,9 @@ enum BatchValidator {
 
 extension BatchValidator {
     static func diagnosticDurationValidationCode(name: String, ts: Int64, bucket: String) -> String? {
-        let isReservedDiagnostic = name == "app.launch_time" || name == "app.hang"
-        if name.hasPrefix(appNamespacePrefix), !isReservedDiagnostic { return "E_RESERVED_NAME" }
-        guard matches(nameRegex, name) || isReservedDiagnostic else { return "E_NAME_GRAMMAR" }
+        if name.hasPrefix(appNamespacePrefix) { return "E_RESERVED_NAME" }
+        guard matches(nameRegex, name) else { return "E_NAME_GRAMMAR" }
+        if IdentifierHeuristics.looksIdentifierLike(name) { return "E_PII_REJECTED" }
         guard (0...maxSafeInteger).contains(ts) else { return "E_TS_PRECISION" }
         guard durationHistogramBuckets.contains(bucket) else { return "E_VALUE_REQUIRED" }
         return nil

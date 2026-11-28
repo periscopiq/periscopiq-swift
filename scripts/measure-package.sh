@@ -9,7 +9,8 @@ start="$(date +%s)"
 swift build --scratch-path "$scratch" -c release --product PeriscopIQ
 elapsed="$(($(date +%s) - start))"
 bin_path="$(swift build --show-bin-path --scratch-path "$scratch" -c release)"
-artifact_bytes="$(find "$bin_path" -type f \( -name '*.o' -o -name '*.swiftmodule' \) -exec du -ck {} + | awk 'END { print $1 * 1024 }')"
+if stat -f%z /dev/null >/dev/null 2>&1; then size_flag=(-f%z); else size_flag=(-c%s); fi
+artifact_bytes="$(find "$bin_path" -type f \( -name '*.o' -o -name '*.swiftmodule' \) -print0 | xargs -0 stat "${size_flag[@]}" | awk '{ s += $1 } END { print s + 0 }')"
 if [[ -z "$artifact_bytes" || "$artifact_bytes" -eq 0 ]]; then
     echo "No compiled object or Swift module artifacts were measured." >&2
     exit 1

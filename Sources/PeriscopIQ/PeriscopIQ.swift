@@ -87,8 +87,12 @@ public enum PeriscopIQ {
     /// Collection is a no-op unless `options.diagnostics.durations` is enabled.
     /// Operation names must be bounded event-name tokens and should not contain
     /// user data. The closure's result and thrown errors are preserved.
-    public static func measure<T>(operation: String, _ body: () async throws -> T) async rethrows -> T {
-        try await Engine.shared.measure(operation: operation, body)
+    public static func measure<T>(
+        operation: String,
+        isolation: isolated (any Actor)? = #isolation,
+        _ body: () async throws -> T
+    ) async rethrows -> T {
+        try await Engine.shared.measure(operation: operation, isolation: isolation, body)
     }
 
     /// Reports an error using only its bounded domain, type name, and numeric code.
@@ -285,12 +289,27 @@ enum Lifecycle {
         _ = observers
         #if (os(watchOS) && canImport(WatchKit)) || canImport(UIKit) || canImport(AppKit)
         Task { @MainActor in
+            // Decided once, before the first activation can record a launch time.
+            Engine.shared.noteLaunchContext(
+                activeAtConfigure: isActive(), backgroundLaunch: isBackgrounded(), prewarmed: LaunchPolicy.isPrewarmed
+            )
             // Hosts can configure after the initial activation notification.
             if isActive() {
                 Engine.shared.recordLaunchTimeIfEnabled()
                 Engine.shared.foreground()
             }
         }
+        #endif
+    }
+
+    @MainActor
+    static func isBackgrounded() -> Bool {
+        #if os(watchOS) && canImport(WatchKit)
+        return WKApplication.shared().applicationState == .background
+        #elseif canImport(UIKit)
+        return UIApplication.shared.applicationState == .background
+        #else
+        return false
         #endif
     }
 

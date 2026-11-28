@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **Opt-in diagnostics (#119):** added individually disabled launch-time and hang collectors, MetricKit support where available, bucket-only `measure(operation:)` recording, and a redacted error API. Zero-ID diagnostics remain volatile; error descriptions, user info, paths, and stack traces are not sent.
+- **Opt-in diagnostics (#119):** added individually disabled launch-time and hang collectors (reported as `perf.launch_time` and `perf.hang` value events, since the server reserves `app.*`), MetricKit support where available, bucket-only `measure(operation:)` recording, and a redacted error API. Zero-ID diagnostics remain volatile; error descriptions, user info, paths, and stack traces are not sent.
 - **Release readiness (#121):** added a semantic-version/API-stability policy, `VERSION`, DocC catalog and Apple-machine check, API-diff CI check, and package size/build-time measurement script. Initial API baseline is commit `90a94e8`; tags and releases remain owner actions.
 - **Privacy manifest (#116):** the SDK manifest now declares Product Interaction (Analytics, not linked, not tracking) and the UserDefaults `CA92.1` API category; no Device ID, no tracking. `docs/privacy-manifest.md` has App Store answers per mode and the Cohort app-manifest snippet; README gains a Privacy section; a test pins the manifest contents.
 - **Scoped background-flush eviction (finding 8):** a background flush deadline now cancels and evicts only the batches that flush covered — later foreground events and the new session survive the deadline. The in-flight covered send is cancelled; uncovered batches remain queued.

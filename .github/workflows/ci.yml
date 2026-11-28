@@ -34,7 +34,7 @@ jobs:
       - name: Public API compatibility
         run: |
           source ~/.local/share/swiftly/env.sh
-          scripts/check-api-diff.sh 90a94e8
+          scripts/check-api-diff.sh
       - name: Build
         run: |
           source ~/.local/share/swiftly/env.sh
@@ -43,3 +43,7 @@ jobs:
         run: |
           source ~/.local/share/swiftly/env.sh
           swift test --parallel
+      - name: Package size and build time
+        run: |
+          source ~/.local/share/swiftly/env.sh
+          scripts/measure-package.sh

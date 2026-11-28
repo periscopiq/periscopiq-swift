@@ -79,7 +79,14 @@ final class Engine: Sendable {
         if resolved.environment == nil { resolved.environment = probe().environment() }
         let (wall, mono) = ingress()
         let config = Config(appID: appID, ingestKey: ingestKey, options: resolved)
-        let shouldInstallDiagnostics = config != nil && diagnosticsState.configure(resolved.diagnostics)
+        var shouldInstallDiagnostics = false
+        if config != nil {
+            if diagnosticsState.configure(resolved.diagnostics, launchStart: ProcessStart.date() ?? wall) {
+                shouldInstallDiagnostics = !resolved.optOutPreference
+            } else if diagnosticsState.currentOptions != resolved.diagnostics {
+                mailbox.submit(.invalid("E_DIAGNOSTICS_IGNORED"))
+            }
+        }
         mailbox.submit(.configure(
             config, wall: wall, monotonic: mono
         ))
@@ -93,7 +100,11 @@ final class Engine: Sendable {
         return try body()
     }
 
-    func measure<T>(operation: String, _ body: () async throws -> T) async rethrows -> T {
+    func measure<T>(
+        operation: String,
+        isolation: isolated (any Actor)? = #isolation,
+        _ body: () async throws -> T
+    ) async rethrows -> T {
         guard diagnosticsState.isEnabled(\.durations) else { return try await body() }
         let start = ContinuousClock.now
         defer { recordMeasuredDuration(operation, start: start) }
@@ -113,14 +124,23 @@ final class Engine: Sendable {
         mailbox.submit(.diagnostic(event))
     }
 
-    func recordLaunchTimeIfEnabled() {
-        guard let duration = diagnosticsState.takeLaunchDuration() else { return }
-        submitDiagnosticDuration("app.launch_time", milliseconds: DurationHistogram.milliseconds(duration))
+    func noteLaunchContext(activeAtConfigure: Bool, backgroundLaunch: Bool, prewarmed: Bool) {
+        diagnosticsState.evaluateLaunchContext(
+            activeAtConfigure: activeAtConfigure, backgroundLaunch: backgroundLaunch, prewarmed: prewarmed
+        )
     }
 
-    func recordHang(milliseconds: Double) {
-        guard diagnosticsState.isEnabled(\.mainThreadHangs) || diagnosticsState.isEnabled(\.metricKit) else { return }
-        submitDiagnosticDuration("app.hang", milliseconds: milliseconds)
+    func recordLaunchTimeIfEnabled() {
+        guard let milliseconds = diagnosticsState.takeLaunchMilliseconds(
+            processStart: ProcessStart.date(), now: dependencies.now()
+        ) else { return }
+        submitDiagnosticDuration(DiagnosticNames.launchTime, milliseconds: milliseconds)
+    }
+
+    /// Only the resolved hang source is accepted, so one stall is never counted twice.
+    func recordHang(milliseconds: Double, source: HangSource) {
+        guard diagnosticsState.hangSource == source else { return }
+        submitDiagnosticDuration(DiagnosticNames.hang, milliseconds: milliseconds)
     }
 
     private func recordMeasuredDuration(_ operation: String, start: ContinuousClock.Instant) {
@@ -226,6 +246,7 @@ final class Engine: Sendable {
     /// Stops sending and discards buffered events. Resolves after the host
     /// opt-out store callback — if any — has finished.
     func optOut() async {
+        DiagnosticsRuntime.stop()
         await withCheckedContinuation { continuation in
             mailbox.optOut(continuation)
         }
@@ -237,6 +258,7 @@ final class Engine: Sendable {
         await withCheckedContinuation { continuation in
             mailbox.optIn(continuation)
         }
+        DiagnosticsRuntime.install(diagnosticsState.currentOptions)
     }
 }
 

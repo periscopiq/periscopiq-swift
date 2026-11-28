@@ -2,7 +2,9 @@
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
-baseline="${1:-90a94e8}"
+# Baseline: explicit argument, else the latest release tag, else the pre-release commit.
+baseline="${1:-$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null || echo 90a94e8)}"
+echo "API baseline: $baseline"
 if ! git rev-parse --verify "${baseline}^{commit}" >/dev/null 2>&1; then
     echo "API baseline '$baseline' is not available in this checkout." >&2
     exit 1
@@ -18,6 +20,12 @@ if [[ ! "$current_version" =~ ^([0-9]+)\.[0-9]+\.[0-9]+([+-][A-Za-z0-9.-]+)?$ ]]
     exit 1
 fi
 current_major="${BASH_REMATCH[1]}"
+
+sdk_version="$(sed -n 's/.*name: "@periscopiq\/swift", version: "\([^"]*\)".*/\1/p' Sources/PeriscopIQ/WireEncoding.swift)"
+if [[ "$sdk_version" != "$current_version" ]]; then
+    echo "VERSION ($current_version) must equal the SDK version in WireEncoding.swift ($sdk_version)." >&2
+    exit 1
+fi
 
 baseline_version="$(git show "${baseline}:VERSION" 2>/dev/null | tr -d '[:space:]' || true)"
 if [[ -z "$baseline_version" ]]; then

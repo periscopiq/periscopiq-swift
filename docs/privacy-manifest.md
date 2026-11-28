@@ -6,8 +6,11 @@ The package ships `PrivacyInfo.xcprivacy` as a SwiftPM resource. It applies to t
 
 - `NSPrivacyTracking` false, no tracking domains.
 - Collected data: **Product Interaction** — not linked, not tracking, purpose Analytics (every mode sends aggregate usage events).
-- Accessed APIs: `NSPrivacyAccessedAPICategoryUserDefaults` with reason `CA92.1` (the macOS Cohort identifier suite, scoped to the app's own defaults). No other required-reason category is used.
-- **Device ID is not declared** by the SDK, so Zero-ID apps do not inherit it.
+- It does not declare **Device ID** or the **UserDefaults** accessed API. Those are Cohort-only: a Cohort app adds Device ID to its own manifest, and a macOS Cohort app also adds the UserDefaults `CA92.1` declaration for its app-scoped identifier suite.
+
+The SDK sends the language and, when available, region from the device's `Locale.current` in its `locale` context field (for example, `en-US`). The server uses that locale region as the coarse region dimension; it falls back to the request's country code (the IP itself is never stored) only when the locale carries no region.
+
+Diagnostics collectors are individually disabled by default and must be enabled by the app; the server's `diagnostics_enabled` setting must also be on. When enabled, launch, hang, and duration buckets are **Performance Data**; sanitized explicitly reported errors are **Other Diagnostic Data**. These types are not declared in the bundled manifest by default. Apps that enable diagnostics should reflect the applicable data types in their own privacy manifest and App Store Connect answers. See [Opt-in diagnostics](diagnostics.md) for what is sent.
 
 The SDK keeps events and session state in memory. In Zero-ID it writes nothing to disk, UserDefaults or Keychain. The opt-out preference and version store are host-owned; the app declares any persistence it adds.
 
@@ -55,6 +58,21 @@ The cohort hash is a pseudonymous, app-scoped device identifier, hashed on the d
 ```
 
 In App Store Connect answer Device ID → Analytics, not linked to the user's identity, not used for tracking.
+
+### macOS Cohort apps: declare UserDefaults access
+
+The macOS Cohort identifier is stored in an app-scoped UserDefaults suite. Because this API is only used in macOS Cohort mode, the SDK does not bundle its required-reason declaration. Add this entry to your **app's** `PrivacyInfo.xcprivacy` under `NSPrivacyAccessedAPITypes`:
+
+```xml
+<dict>
+    <key>NSPrivacyAccessedAPIType</key>
+    <string>NSPrivacyAccessedAPICategoryUserDefaults</string>
+    <key>NSPrivacyAccessedAPITypeReasons</key>
+    <array>
+        <string>CA92.1</string>
+    </array>
+</dict>
+```
 
 If the app calls `setUserIdentifier(_:)`, the answer changes: the hashed app-supplied identifier is a **User ID**. Whether it counts as linked to the user is the app's decision with counsel; update the manifest and the App Store answers to match.
 

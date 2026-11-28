@@ -134,10 +134,12 @@ Events and session state are volatile in both modes.
 
 ## Privacy
 
-The bundled `PrivacyInfo.xcprivacy` declares no tracking, no tracking domains, and Product Interaction for Analytics (not linked, not tracking).
+The bundled `PrivacyInfo.xcprivacy` declares no tracking, no tracking domains, and Product Interaction for Analytics (not linked, not tracking). It does not declare Cohort-only Device ID or UserDefaults access.
 
 - **Zero-ID:** no data linked to the user, no tracking, no Device ID.
-- **Cohort:** additionally Device ID for Analytics — not linked to the user's identity, not used for tracking. Add `NSPrivacyCollectedDataTypeDeviceID` to your app's manifest.
+- **Cohort:** additionally Device ID for Analytics — not linked to the user's identity, not used for tracking. Add `NSPrivacyCollectedDataTypeDeviceID` to your app's manifest. macOS Cohort apps also add the UserDefaults `CA92.1` required-reason declaration.
+- The SDK sends the language and, when available, region from the device's `Locale.current` in `locale`. The server uses that locale region as the coarse region dimension; it falls back to the request's country code (the IP itself is never stored) only when the locale carries no region.
+- Diagnostics are off by default and app-enabled. When enabled, launch/hang/duration buckets are Performance Data and sanitized explicit errors are Other Diagnostic Data; these are not default-declared in the bundled manifest. Apps that enable diagnostics should declare the applicable data types in their own manifest and privacy answers.
 
 No ATT prompt is needed in either mode. Full App Store answers and a copy-paste snippet: [docs/privacy-manifest.md](docs/privacy-manifest.md).
 

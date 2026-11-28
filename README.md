@@ -4,9 +4,9 @@ PeriscopIQ is a privacy-first product analytics SDK for Apple apps. It uses Swif
 
 ## Install
 
-In Xcode, choose **File → Add Package Dependencies**, enter `https://github.com/periscopiq/periscopiq-swift.git`, and add the **PeriscopIQ** library to your app target. The private repository requires GitHub access. Until a release is tagged, use the repository branch provided by the owner.
+In Xcode, choose **File → Add Package Dependencies**, enter `https://github.com/periscopiq/periscopiq-swift.git`, and add the **PeriscopIQ** library to your app target. No release is tagged yet; depend on the `main` branch until the first tag.
 
-**Manual owner check.** Open a sample Xcode app with repository access, add the package by URL, and build a target that imports `PeriscopIQ`.
+**Manual check.** Open a sample Xcode app, add the package by URL, and build a target that imports `PeriscopIQ`.
 
 | Platform | Minimum |
 | --- | --- |
@@ -141,4 +141,4 @@ persistent runner. PR heads are covered through the branch push's status. See
 
 ## License
 
-The PeriscopIQ Swift SDK is released under the [MIT License](LICENSE). The repository is private until the public release; the PeriscopIQ server is not open source.
+The PeriscopIQ Swift SDK is released under the [MIT License](LICENSE). The PeriscopIQ hosted service is not open source.

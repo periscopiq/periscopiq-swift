@@ -3,3 +3,6 @@
 2a8552e0756245b00d23a470850d89e9ee83e2c6:Sources/PeriscopIQ/Validator.swift:generic-api-key:647
 5f69c23ad4045199e9ea0e40b5ab51691e57ae29:Sources/PeriscopIQ/Validator.swift:generic-api-key:397
 5f69c23ad4045199e9ea0e40b5ab51691e57ae29:Sources/PeriscopIQ/Validator.swift:generic-api-key:484
+.gitleaksignore:generic-api-key:1
+Sources/PeriscopIQ/Validator.swift:generic-api-key:501
+Sources/PeriscopIQ/Validator.swift:generic-api-key:647

@@ -27,6 +27,8 @@ struct WireEvent: Encodable, Sendable {
     var durationBucket: String? = nil
     var viewsBucket: String? = nil
     var features: [String]? = nil
+    var domain: String? = nil
+    var code: String? = nil
     /// `info` event — boolean or short enum token payload (spec §3.1).
     var infoValue: InfoValue? = nil
     // Wire extension points for server-approved Cohort mode (#117).
@@ -39,7 +41,7 @@ struct WireEvent: Encodable, Sendable {
 /// synthesized behavior (nil optionals omitted).
 extension WireEvent {
     enum CodingKeys: String, CodingKey {
-        case type, ts, name, params, value, unit, durationBucket, viewsBucket, features, cohortHash, sessionSeq
+        case type, ts, name, params, value, unit, durationBucket, viewsBucket, features, domain, code, cohortHash, sessionSeq
     }
 
     func encode(to encoder: any Encoder) throws {
@@ -57,6 +59,8 @@ extension WireEvent {
         try container.encodeIfPresent(durationBucket, forKey: .durationBucket)
         try container.encodeIfPresent(viewsBucket, forKey: .viewsBucket)
         try container.encodeIfPresent(features, forKey: .features)
+        try container.encodeIfPresent(domain, forKey: .domain)
+        try container.encodeIfPresent(code, forKey: .code)
         try container.encodeIfPresent(cohortHash, forKey: .cohortHash)
         try container.encodeIfPresent(sessionSeq, forKey: .sessionSeq)
     }

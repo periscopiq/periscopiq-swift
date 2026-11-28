@@ -71,6 +71,10 @@ Set the corresponding flag in `options.automaticEvents` to enable or disable an 
 
 Version events are emitted in Cohort mode only. In Cohort, the SDK takes version history only from a host-owned read-only `VersionStore` (the host owns persistence; the SDK never writes it). Zero-ID never emits `app.firstLaunchOfVersion` or `app.update`, even when a host store is supplied. Only the coarse previous version leaves the store as an event parameter. The host is responsible for updating the store across launches.
 
+## Diagnostics
+
+Diagnostics are individually disabled by default. Enable only the collectors the app needs with `options.diagnostics`; the server's `diagnostics_enabled` setting must also be on. `PeriscopIQ.measure(operation:)` records a fixed duration bucket, and `PeriscopIQ.error(_:)` reports only bounded domain, type, and code tokens. Descriptions, user info, paths, and stack traces are never included. Diagnostics are volatile in Zero-ID and are never persisted. See [docs/diagnostics.md](docs/diagnostics.md) for all switches, histogram buckets, and the overhead budget.
+
 ## Environment, debug, and opt-out
 
 The explicit `options.environment` selects `.production`, `.testflight`, or `.debug`. If omitted, DEBUG builds use `.debug`. Apple release builds with a sandbox App Store receipt use `.testflight`, and other release builds use `.production`.

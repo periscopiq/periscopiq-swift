@@ -79,6 +79,15 @@ enum BatchValidator {
     static let unitRegex = try! NSRegularExpression(
         pattern: #"^[a-z][a-z0-9_]{0,15}$"#, options: []
     )
+    static let errorDomainRegex = try! NSRegularExpression(
+        pattern: #"^[a-z][a-z0-9_.-]{0,31}$"#, options: []
+    )
+    static let errorNameRegex = try! NSRegularExpression(
+        pattern: #"^[a-z][a-z0-9_.-]{0,63}$"#, options: []
+    )
+    static let errorCodeRegex = try! NSRegularExpression(
+        pattern: #"^[A-Za-z][A-Za-z0-9_.-]{0,31}$"#, options: []
+    )
 
     /// Ingest number policy (sdk-spec §1.3): integers below 2^24 (identifier-like
     /// 10+ digit runs and 32-bit IPv4-as-integer shapes are rejected), non-integer
@@ -96,7 +105,13 @@ enum BatchValidator {
     static let deviceClassValues: Set<String> = ["phone", "tablet", "desktop", "tv", "watch", "headset"]
     static let envValues: Set<String> = ["production", "testflight", "debug"]
     static let privacyModeValues: Set<String> = ["zero_id", "cohort"]
-    static let eventTypeValues: Set<String> = ["view", "feature", "event", "value", "session", "info"]
+    static let eventTypeValues: Set<String> = ["view", "feature", "event", "value", "error", "session", "info"]
+    static let durationHistogramBuckets: Set<String> = [
+        "lt_1ms", "1_2ms", "2_4ms", "4_8ms", "8_16ms", "16_32ms",
+        "32_64ms", "64_128ms", "128_256ms", "256_512ms", "512_1024ms",
+        "1024_2048ms", "2048_4096ms", "4096_8192ms", "8192_16384ms",
+        "16384_32768ms", "32768ms_plus"
+    ]
 
     // ECMAScript String.trim() whitespace, including BOM and excluding U+0085.
     private static let jsWhitespace = CharacterSet(
@@ -326,9 +341,13 @@ enum BatchValidator {
             validateInfoEvent(obj, path: path, errors: &errors)
             return
         }
+        if eventType == "error" {
+            validateErrorEvent(obj, path: path, errors: &errors)
+            return
+        }
 
         var allowed: Set<String> = ["type", "name", "ts", "params", "cohortHash", "sessionSeq"]
-        if eventType == "value" { allowed.formUnion(["value", "unit"]) }
+        if eventType == "value" { allowed.formUnion(["value", "unit", "durationBucket"]) }
         if !Set(obj.keys).isSubset(of: allowed) {
             errors.append(BatchIssue(code: "E_UNKNOWN_FIELD", path: path))
         }
@@ -359,13 +378,23 @@ enum BatchValidator {
 
         // value (required for value events; same number policy)
         if eventType == "value" {
-            switch obj["value"] {
-            case .number(let d) where d.isFinite && satisfiesNumberPolicy(d):
-                break
-            case .integer(let n) where n > -16_777_216 && n < 16_777_216:
-                break
-            default:
-                errors.append(BatchIssue(code: "E_VALUE_REQUIRED", path: "\(path).value"))
+            if let bucket = obj["durationBucket"] {
+                if case .string(let value) = bucket, durationHistogramBuckets.contains(value),
+                   obj["value"] == nil, obj["unit"] == nil
+                {
+                    // Pre-bucketed diagnostics deliberately omit the raw sample.
+                } else {
+                    errors.append(BatchIssue(code: "E_VALUE_REQUIRED", path: "\(path).value"))
+                }
+            } else {
+                switch obj["value"] {
+                case .number(let d) where d.isFinite && satisfiesNumberPolicy(d):
+                    break
+                case .integer(let n) where n > -16_777_216 && n < 16_777_216:
+                    break
+                default:
+                    errors.append(BatchIssue(code: "E_VALUE_REQUIRED", path: "\(path).value"))
+                }
             }
         }
 
@@ -397,6 +426,33 @@ enum BatchValidator {
             default:
                 errors.append(BatchIssue(code: "E_COHORT_FIELD_FORMAT", path: "\(path).sessionSeq"))
             }
+        }
+    }
+
+    private static func validateErrorEvent(_ obj: [String: JSONValue], path: String, errors: inout [BatchIssue]) {
+        let allowed: Set<String> = ["type", "domain", "name", "code", "ts"]
+        if !Set(obj.keys).isSubset(of: allowed) {
+            errors.append(BatchIssue(code: "E_UNKNOWN_FIELD", path: path))
+        }
+        if case .string(let domain) = obj["domain"], matches(errorDomainRegex, domain) {
+            // Valid bounded error domain.
+        } else {
+            errors.append(BatchIssue(code: "E_ERROR_DOMAIN", path: "\(path).domain"))
+        }
+        if case .string(let name) = obj["name"], matches(errorNameRegex, name) {
+            // Valid bounded error type.
+        } else {
+            errors.append(BatchIssue(code: "E_ERROR_NAME", path: "\(path).name"))
+        }
+        if case .string(let code) = obj["code"], matches(errorCodeRegex, code) {
+            // Valid bounded error code token.
+        } else {
+            errors.append(BatchIssue(code: "E_ERROR_CODE", path: "\(path).code"))
+        }
+        if case .integer(let timestamp) = obj["ts"], (0...maxSafeInteger).contains(timestamp) {
+            // Zero-ID timestamp quantization is checked below.
+        } else {
+            errors.append(BatchIssue(code: "E_TS_PRECISION", path: "\(path).ts"))
         }
     }
 
@@ -577,7 +633,7 @@ enum BatchValidator {
                     errors.append(BatchIssue(code: "E_COHORT_FIELD_IN_ZERO_ID", path: "\(prefix).sessionSeq"))
                 }
             } else if privacyMode == "cohort" {
-                if obj["cohortHash"] == nil {
+                if obj["cohortHash"] == nil, obj["type"] != .string("error") {
                     errors.append(BatchIssue(code: "E_COHORT_FIELD_FORMAT", path: "\(prefix).cohortHash"))
                 }
             }
@@ -619,6 +675,15 @@ enum BatchValidator {
 }
 
 extension BatchValidator {
+    static func diagnosticDurationValidationCode(name: String, ts: Int64, bucket: String) -> String? {
+        if name.hasPrefix(appNamespacePrefix) { return "E_RESERVED_NAME" }
+        guard matches(nameRegex, name) else { return "E_NAME_GRAMMAR" }
+        if IdentifierHeuristics.looksIdentifierLike(name) { return "E_PII_REJECTED" }
+        guard (0...maxSafeInteger).contains(ts) else { return "E_TS_PRECISION" }
+        guard durationHistogramBuckets.contains(bucket) else { return "E_VALUE_REQUIRED" }
+        return nil
+    }
+
     /// Validates a single, already-constructed custom event before it is buffered.
     /// Reserved `app.*` names are rejected here too — no custom event may use them (#177).
     /// Applies mode-independent rules. The pipeline checks timestamp precision

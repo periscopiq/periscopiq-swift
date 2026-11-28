@@ -374,10 +374,18 @@ private final class Mailbox: @unchecked Sendable {
 private actor Pipeline {
     private struct Batch {
         let id: Int
+        let idempotencyKey: String
         var events: [Data] = []
         var bytes = 0
         var ready = false
         var attempts = 0
+
+        init(id: Int, idempotencyKey: String = UUID().uuidString.lowercased(), ready: Bool = false, attempts: Int = 0) {
+            self.id = id
+            self.idempotencyKey = idempotencyKey
+            self.ready = ready
+            self.attempts = attempts
+        }
 
         mutating func append(_ data: Data) {
             bytes += data.count + (events.isEmpty ? 0 : 1)
@@ -801,7 +809,11 @@ private actor Pipeline {
         sending = batch
         let request = TransportRequest(
             url: config.endpoint,
-            headers: ["Authorization": "Bearer " + config.ingestKey, "Content-Type": "application/json"],
+            headers: [
+                "Authorization": "Bearer " + config.ingestKey,
+                "Content-Type": "application/json",
+                "Idempotency-Key": batch.idempotencyKey,
+            ],
             body: encoder.encode(batch.events)
         )
         sendTask = Task { [weak self, transport = dependencies.transport] in

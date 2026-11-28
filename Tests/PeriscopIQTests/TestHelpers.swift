@@ -6,6 +6,7 @@ actor MockTransport: Transport {
     enum Step: Sendable {
         case response(TransportResponse)
         case networkError
+        case timeout(Int)
         case blocked
     }
 
@@ -25,6 +26,9 @@ actor MockTransport: Transport {
                 return response
             case .networkError:
                 throw URLError(.notConnectedToInternet)
+            case .timeout(let milliseconds):
+                try await Task.sleep(for: .milliseconds(milliseconds))
+                throw URLError(.timedOut)
             case .blocked:
                 do {
                     try await withTaskCancellationHandler {

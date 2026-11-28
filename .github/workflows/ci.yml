@@ -22,6 +22,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: Check for external dependencies
         run: |
           source ~/.local/share/swiftly/env.sh
@@ -30,6 +31,10 @@ jobs:
         run: |
           source ~/.local/share/swiftly/env.sh
           scripts/check-zero-id-apis.sh
+      - name: Public API compatibility
+        run: |
+          source ~/.local/share/swiftly/env.sh
+          scripts/check-api-diff.sh 90a94e8
       - name: Build
         run: |
           source ~/.local/share/swiftly/env.sh

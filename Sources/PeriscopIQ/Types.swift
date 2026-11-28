@@ -10,7 +10,7 @@ public enum PrivacyMode: Sendable, Equatable {
     /// Default. No identifiers are stored, derived or transmitted.
     case zeroId
     /// Server-approved Cohort mode. The SDK resolves the platform identifier
-    /// source (see ``CohortIdentifier``) and derives the `cohortHash` from it.
+    /// source (see `CohortIdentifier`) and derives the `cohortHash` from it.
     case cohort
 
     /// Wire-schema value.
@@ -158,6 +158,8 @@ public struct Options: Sendable {
     /// The automatic lifecycle events (spec §4). Defaults: `launch` and
     /// `foreground` on, `firstLaunchOfVersion` and `update` off.
     public var automaticEvents: AutomaticEvents = AutomaticEvents()
+    /// Individually opt-in diagnostics. Every diagnostic is disabled by default.
+    public var diagnostics: DiagnosticsOptions = DiagnosticsOptions()
     /// Optional client-side salt mixed into the cohort hash (Cohort mode):
     /// `cohortHash = SHA256(identifier + clientSalt)`. `≤ 64` characters; empty by
     /// default. The salt never leaves the device — only the hash is sent.
@@ -174,6 +176,38 @@ public struct Options: Sendable {
     public var optOutPreference: Bool = false
     /// Creates options with the documented defaults.
     public init() {}
+}
+
+/// Individually enabled performance and error diagnostics.
+///
+/// Diagnostics are never collected by default. The server also requires the
+/// app's `diagnostics_enabled` setting to be enabled before accepting them.
+public struct DiagnosticsOptions: Sendable, Equatable {
+    /// Report time from SDK configuration until the first foreground activation.
+    public var launchTime = false
+    /// Detect and report main-thread stalls on Apple platforms.
+    public var mainThreadHangs = false
+    /// Receive MetricKit hang diagnostics where MetricKit is available.
+    public var metricKit = false
+    /// Enable `PeriscopIQ.measure(operation:_:)` duration histograms.
+    public var durations = false
+    /// Enable `PeriscopIQ.error(_:)` redacted error events.
+    public var errors = false
+
+    /// Creates diagnostics with every collector disabled.
+    public init(
+        launchTime: Bool = false,
+        mainThreadHangs: Bool = false,
+        metricKit: Bool = false,
+        durations: Bool = false,
+        errors: Bool = false
+    ) {
+        self.launchTime = launchTime
+        self.mainThreadHangs = mainThreadHangs
+        self.metricKit = metricKit
+        self.durations = durations
+        self.errors = errors
+    }
 }
 
 extension Options {

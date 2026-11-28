@@ -45,7 +45,9 @@ public enum PeriscopIQ {
         ingestKey: String,
         options: Options = Options()
     ) {
-        Engine.shared.configure(appID: appID, ingestKey: ingestKey, options: options)
+        if Engine.shared.configure(appID: appID, ingestKey: ingestKey, options: options) {
+            DiagnosticsRuntime.install(options.diagnostics)
+        }
         Lifecycle.install()
     }
 
@@ -69,6 +71,33 @@ public enum PeriscopIQ {
     /// Records a finite numeric measurement with an optional unit.
     public static func value(_ name: String, _ value: Double, options: ValueOptions? = nil) {
         Engine.shared.track(.value, name, ts: options?.ts, params: options?.params, value: value, unit: options?.unit)
+    }
+
+    /// Measures a synchronous operation and records only its fixed duration bucket.
+    ///
+    /// Collection is a no-op unless `options.diagnostics.durations` is enabled.
+    /// Operation names must be bounded event-name tokens and should not contain
+    /// user data. The closure's result and thrown errors are preserved.
+    public static func measure<T>(operation: String, _ body: () throws -> T) rethrows -> T {
+        try Engine.shared.measure(operation: operation, body)
+    }
+
+    /// Measures an asynchronous operation and records only its fixed duration bucket.
+    ///
+    /// Collection is a no-op unless `options.diagnostics.durations` is enabled.
+    /// Operation names must be bounded event-name tokens and should not contain
+    /// user data. The closure's result and thrown errors are preserved.
+    public static func measure<T>(operation: String, _ body: () async throws -> T) async rethrows -> T {
+        try await Engine.shared.measure(operation: operation, body)
+    }
+
+    /// Reports an error using only its bounded domain, type name, and numeric code.
+    ///
+    /// The localized description, user info, stack trace, and file paths are
+    /// never read into an event. Collection is a no-op unless
+    /// `options.diagnostics.errors` is enabled.
+    public static func error(_ error: any Error) {
+        Engine.shared.recordError(error)
     }
 
     /// Records a configuration-state count for a Boolean flag.
@@ -257,7 +286,10 @@ enum Lifecycle {
         #if (os(watchOS) && canImport(WatchKit)) || canImport(UIKit) || canImport(AppKit)
         Task { @MainActor in
             // Hosts can configure after the initial activation notification.
-            if isActive() { Engine.shared.foreground() }
+            if isActive() {
+                Engine.shared.recordLaunchTimeIfEnabled()
+                Engine.shared.foreground()
+            }
         }
         #endif
     }
@@ -280,6 +312,7 @@ enum Lifecycle {
     private static func handleVisibilityChange() {
         Task { @MainActor in
             if isActive() {
+                Engine.shared.recordLaunchTimeIfEnabled()
                 Engine.shared.foreground()
             } else {
                 // Session end + flush must start after the assertion is held (UIKit).

@@ -44,6 +44,7 @@ final class Engine: Sendable {
     private let mailbox = Mailbox()
     private let dependencies: Dependencies
     private let worker: Task<Void, Never>
+    private let diagnosticsState = DiagnosticsState()
 
     init(dependencies: Dependencies = Dependencies()) {
         self.dependencies = dependencies
@@ -72,13 +73,72 @@ final class Engine: Sendable {
         dependencies.environmentProbe ?? DefaultEnvironmentProbe()
     }
 
-    func configure(appID: String, ingestKey: String, options: Options) {
+    @discardableResult
+    func configure(appID: String, ingestKey: String, options: Options) -> Bool {
         var resolved = options
         if resolved.environment == nil { resolved.environment = probe().environment() }
         let (wall, mono) = ingress()
+        let config = Config(appID: appID, ingestKey: ingestKey, options: resolved)
+        let shouldInstallDiagnostics = config != nil && diagnosticsState.configure(resolved.diagnostics)
         mailbox.submit(.configure(
-            Config(appID: appID, ingestKey: ingestKey, options: resolved), wall: wall, monotonic: mono
+            config, wall: wall, monotonic: mono
         ))
+        return shouldInstallDiagnostics
+    }
+
+    func measure<T>(operation: String, _ body: () throws -> T) rethrows -> T {
+        guard diagnosticsState.isEnabled(\.durations) else { return try body() }
+        let start = ContinuousClock.now
+        defer { recordMeasuredDuration(operation, start: start) }
+        return try body()
+    }
+
+    func measure<T>(operation: String, _ body: () async throws -> T) async rethrows -> T {
+        guard diagnosticsState.isEnabled(\.durations) else { return try await body() }
+        let start = ContinuousClock.now
+        defer { recordMeasuredDuration(operation, start: start) }
+        return try await body()
+    }
+
+    func recordError(_ error: any Error) {
+        guard diagnosticsState.isEnabled(\.errors) else { return }
+        guard let redacted = RedactedError.make(from: error) else {
+            mailbox.submit(.invalid("E_ERROR_TOKEN"))
+            return
+        }
+        let timestamp = BatchValidator.timestamp(dependencies.now()) ?? -1
+        let event = WireEvent(
+            type: "error", ts: timestamp, name: redacted.name, domain: redacted.domain, code: redacted.code
+        )
+        mailbox.submit(.diagnostic(event))
+    }
+
+    func recordLaunchTimeIfEnabled() {
+        guard let duration = diagnosticsState.takeLaunchDuration() else { return }
+        submitDiagnosticDuration("app.launch_time", milliseconds: DurationHistogram.milliseconds(duration))
+    }
+
+    func recordHang(milliseconds: Double) {
+        guard diagnosticsState.isEnabled(\.mainThreadHangs) || diagnosticsState.isEnabled(\.metricKit) else { return }
+        submitDiagnosticDuration("app.hang", milliseconds: milliseconds)
+    }
+
+    private func recordMeasuredDuration(_ operation: String, start: ContinuousClock.Instant) {
+        submitDiagnosticDuration(operation, milliseconds: DurationHistogram.milliseconds(start.duration(to: .now)))
+    }
+
+    private func submitDiagnosticDuration(_ name: String, milliseconds: Double) {
+        let timestamp = BatchValidator.timestamp(dependencies.now()) ?? -1
+        guard let bucket = DurationHistogram.bucket(milliseconds: milliseconds) else {
+            mailbox.submit(.invalid("E_DURATION"))
+            return
+        }
+        if let code = BatchValidator.diagnosticDurationValidationCode(name: name, ts: timestamp, bucket: bucket) {
+            mailbox.submit(.invalid(code))
+            return
+        }
+        let event = WireEvent(type: "value", ts: timestamp, name: name, durationBucket: bucket)
+        mailbox.submit(.diagnostic(event))
     }
 
     func track(_ type: EventType, _ name: String, ts: Int64?, params: [String: ParamValue]?, value: Double? = nil, unit: String? = nil) {
@@ -191,6 +251,7 @@ private final class FlushTicket: @unchecked Sendable {
 private enum Command: Sendable {
     case configure(Config?, wall: Date, monotonic: ContinuousClock.Instant)
     case event(WireEvent, explicitTimestamp: Bool, wall: Date, monotonic: ContinuousClock.Instant)
+    case diagnostic(WireEvent)
     case info(WireEvent, explicitTimestamp: Bool, wall: Date, monotonic: ContinuousClock.Instant)
     case invalid(String)
     case flush(FlushTicket, CheckedContinuation<Void, Never>, background: Bool)
@@ -208,7 +269,7 @@ private enum Command: Sendable {
 
     var isTracking: Bool {
         switch self {
-        case .event, .info: true
+        case .event, .diagnostic, .info: true
         default: false
         }
     }
@@ -408,6 +469,10 @@ private actor Pipeline {
         case .event(let event, let explicitTimestamp, let wall, let mono):
             if canTrack(event, explicitTimestamp: explicitTimestamp) {
                 track(event, wall: wall, monotonic: mono)
+            }
+        case .diagnostic(let event):
+            if canTrack(event, explicitTimestamp: false) {
+                capture(event, includeCohortIdentity: event.type != "error")
             }
         case .info(let event, let explicitTimestamp, let wall, let mono):
             if canTrack(event, explicitTimestamp: explicitTimestamp) {
@@ -641,7 +706,9 @@ private actor Pipeline {
 
     /// Buffers an event for sending. Returns whether the event was buffered or captured.
     @discardableResult
-    private func capture(_ event: WireEvent, sequence: Bool = false) -> Bool {
+    private func capture(
+        _ event: WireEvent, sequence: Bool = false, includeCohortIdentity: Bool = true
+    ) -> Bool {
         // Nothing may be buffered or sent while opted out, stopped or collection is disabled.
         guard !optedOut, !stopped, collectionEnabled else { return false }
         var event = event
@@ -654,7 +721,7 @@ private actor Pipeline {
             log("Event captured locally.")
             return true
         }
-        if configuredForCohort {
+        if configuredForCohort, includeCohortIdentity {
             guard let hash = resolveCohortHash() else { return false }
             event.cohortHash = hash
             if sequence, sessionSeq < BatchValidator.maxSafeInteger {

@@ -20,27 +20,39 @@ The package builds and tests on Linux. CI uses Swift 6.4 on a private Linux ARM6
 
 ## Quick start
 
-Set the app’s **Marketing Version** (`CFBundleShortVersionString`) to a three-component version such as `1.2.3`. Configure once at launch using the app ID and write-only ingest key from PeriscopIQ.
+See the [full quickstart](docs/quickstart.md) for setup, privacy guidance, and event verification.
 
+Add the package in Xcode using this URL:
+
+<!-- BEGIN QUICKSTART:install -->
+```text
+https://github.com/periscopiq/periscopiq-swift.git
+```
+<!-- END QUICKSTART:install -->
+
+Set the app’s **Marketing Version** (`CFBundleShortVersionString`) to a three-component version such as `1.2.3`. Configure once at launch using your app ID and write-only ingest key:
+
+<!-- BEGIN QUICKSTART:configure -->
 ```swift
 import PeriscopIQ
 
+var options = Options()
+options.privacyMode = .zeroId // Use .cohort only if PeriscopIQ has enabled it for your app.
 PeriscopIQ.configure(
     appID: "app_REPLACE_WITH_APP_ID",
-    ingestKey: "REPLACE_WITH_INGEST_KEY"
+    ingestKey: "REPLACE_WITH_INGEST_KEY",
+    options: options
 )
-
-PeriscopIQ.view("home")
-PeriscopIQ.feature("search")
-PeriscopIQ.event("checkout.completed")
-PeriscopIQ.info("theme", "dark")
-PeriscopIQ.info("onboarding_completed", true)
-
-var measurement = ValueOptions()
-measurement.unit = "s"
-measurement.params = ["cached": .boolean(false)]
-PeriscopIQ.value("checkout.elapsed", 1.25, options: measurement)
 ```
+<!-- END QUICKSTART:configure -->
+
+Send your first event:
+
+<!-- BEGIN QUICKSTART:first-event -->
+```swift
+PeriscopIQ.event("checkout.completed")
+```
+<!-- END QUICKSTART:first-event -->
 
 Tracking calls are synchronous and safe from any thread. Calls made before configuration are dropped with a fixed diagnostic. Use lowercase event names that begin with a letter and contain only letters, digits, underscores, or periods. Use up to 10 parameters with trimmed keys of 1–32 UTF-16 code units. String values allow up to 100 UTF-16 code units and unit tokens must match `^[a-z][a-z0-9_]{0,15}$`. Done correctly, numbers follow the ingest number policy: integers below 2^24 (16,777,216) and non-integer floats with |v| ≤ 1e12 — integers larger than that look like identifiers (phone numbers, IPv4-as-integer) and are rejected as events. Events that violate these rules are dropped with a debug diagnostic instead of sent. Use predefined names and values that contain no personal information.
 

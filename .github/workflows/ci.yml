@@ -35,10 +35,18 @@ jobs:
         run: |
           source ~/.local/share/swiftly/env.sh
           scripts/check-api-diff.sh
+      - name: Conformance fixture check
+        run: scripts/check-conformance-fixtures.sh
+      - name: Quickstart snippet check
+        run: scripts/check-quickstart-snippets.sh
       - name: Build
         run: |
           source ~/.local/share/swiftly/env.sh
           swift build
+      - name: Build quickstart example
+        run: |
+          source ~/.local/share/swiftly/env.sh
+          swift build --package-path Examples/Quickstart
       - name: Test
         run: |
           source ~/.local/share/swiftly/env.sh

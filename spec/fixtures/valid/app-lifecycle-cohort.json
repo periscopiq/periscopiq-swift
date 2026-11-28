@@ -1,0 +1,34 @@
+{
+  "v": 1,
+  "appId": "app_test000000000000000000000000",
+  "env": "production",
+  "sdk": {
+    "name": "@periscopiq/web",
+    "version": "0.1.0"
+  },
+  "privacyMode": "cohort",
+  "context": {
+    "platform": "web",
+    "osMajor": 14,
+    "deviceClass": "desktop",
+    "appVersion": "2.4.0",
+    "locale": "en-US"
+  },
+  "events": [
+    {
+      "type": "event",
+      "ts": 1764145200,
+      "name": "app.firstLaunchOfVersion",
+      "cohortHash": "200a8831031f20d52268aa4149b845c2036b23475eb709ea6abd2c332924ea05"
+    },
+    {
+      "type": "event",
+      "ts": 1764145200,
+      "name": "app.update",
+      "params": {
+        "fromVersion": "2.3"
+      },
+      "cohortHash": "d51d5c53540c1bcfabc1d87cac6ab400e897823027fc7a9e1c4fa74755e78207"
+    }
+  ]
+}

@@ -22,6 +22,14 @@ final class Engine: Sendable {
         var jitter: @Sendable (TimeInterval) -> TimeInterval = { .random(in: 0...$0) }
         var diagnostic: @Sendable (String) -> Void = { print("[PeriscopIQ] " + $0) }
         var context: @Sendable () async -> ContextInfo? = { await PlatformContext.collect() }
+        /// Compile configuration used to resolve `Options.testMode` when unset.
+        var isDebugBuild: @Sendable () -> Bool = {
+            #if DEBUG
+            true
+            #else
+            false
+            #endif
+        }
         /// Probe for environment/preview/test-harness detection. Defaults to
         /// the platform-appropriate default probe.
         var environmentProbe: (any EnvironmentProbe)? = nil
@@ -370,7 +378,7 @@ private actor Pipeline {
     }
 
     private var captureOnly: Bool {
-        probe.testHarness() || probe.isPreview() || config?.options.debug == true || config?.options.environment == .debug
+        probe.testHarness() || probe.isPreview() || config?.options.debug == true
     }
 
     private var sessionsEnabled: Bool {
@@ -502,7 +510,8 @@ private actor Pipeline {
             guard let context,
                   let encoder = try? BatchEncoder(
                     appID: config.appID, environment: config.options.environment!,
-                    privacyMode: config.options.privacyMode, context: context
+                    privacyMode: config.options.privacyMode, context: context,
+                    testMode: config.options.resolvedTestMode(isDebugBuild: dependencies.isDebugBuild())
                   )
             else {
                 self.config = nil

@@ -67,6 +67,7 @@ struct BatchEncoder: Sendable {
         let v = 1
         let appId: String
         let env: String
+        let test: Bool?
         let sdk: SDKInfo
         let privacyMode: String
         let context: ContextInfo
@@ -77,10 +78,10 @@ struct BatchEncoder: Sendable {
 
     init(
         appID: String, environment: Environment, privacyMode: PrivacyMode,
-        context: ContextInfo, sdk: SDKInfo = .swift
+        context: ContextInfo, sdk: SDKInfo = .swift, testMode: Bool = false
     ) throws {
         let header = Header(
-            appId: appID, env: environment.wireValue, sdk: sdk,
+            appId: appID, env: environment.wireValue, test: testMode ? true : nil, sdk: sdk,
             privacyMode: privacyMode.wireValue, context: context
         )
         var prefix = try JSONEncoder().encode(header)

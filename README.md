@@ -75,7 +75,9 @@ Version events are emitted in Cohort mode only. In Cohort, the SDK takes version
 
 The explicit `options.environment` selects `.production`, `.testflight`, or `.debug`. If omitted, DEBUG builds use `.debug`. Apple release builds with a sandbox App Store receipt use `.testflight`, and other release builds use `.production`.
 
-A `.debug` environment, `options.debug = true`, a test harness, or a SwiftUI preview captures events in memory with network delivery disabled. Version state is left alone during capture-only runs. `options.debugLogging` controls fixed diagnostics and defaults to on in DEBUG builds. Diagnostics omit the ingest key, payloads, and parameter values.
+DEBUG builds send events to the selected environment and mark each batch with `"test": true` by default. `options.testMode` can override this: `nil` (default) means automatic from the build (`true` in DEBUG, `false` otherwise), and explicit `true`/`false` values enable or disable the marker. Release builds are not test traffic even on a simulator or in TestFlight unless the app explicitly sets `testMode = true`. Test mode does not change `environment`.
+
+The `.debug` environment sends normally. `options.debug = true` remains an explicit capture-only switch; XCTest runs and SwiftUI previews are also capture-only and make no network requests. Version state is left alone during capture-only runs. `options.debugLogging` controls fixed diagnostics and defaults to on in DEBUG builds. Diagnostics omit the ingest key, payloads, and parameter values.
 
 `await PeriscopIQ.optOut()` stops delivery and discards queued events.
 `await PeriscopIQ.optIn()` resumes it. Both resolve after the host opt-out

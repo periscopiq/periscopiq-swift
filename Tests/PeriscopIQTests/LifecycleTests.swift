@@ -175,12 +175,11 @@ struct LifecycleTests {
         #expect(store.lastSeenVersion() == "1.2.1")
     }
 
-    @Test(arguments: ["harness", "debug flag", "debug environment", "preview"])
-    func debugAndTestRunsCaptureAutomaticEventsWithoutSendingOrSavingVersion(suppression: String) async {
+    @Test(arguments: ["harness", "debug flag", "preview"])
+    func captureOnlyRunsSuppressAutomaticEventsWithoutSavingVersion(suppression: String) async {
         var options = Options()
         options.privacyMode = .cohort
         options.debug = suppression == "debug flag"
-        if suppression == "debug environment" { options.environment = .debug }
         let store = MemoryVersionStore("1.1.5")
         options.versionStore = store
         let probe = TestProbe(isTestHarness: suppression == "harness", isPreview: suppression == "preview")

@@ -111,8 +111,8 @@ struct WireTests {
 
         let requests = await test.transport.requests
         try #require(requests.count == 2)
-        try Self.expectFixture(requests[0].body, named: "zero-id-basic", normalizeSDK: true)
-        try Self.expectFixture(requests[1].body, named: "zero-id-minimal", normalizeSDK: true)
+        try Self.expectFixture(requests[0].body, named: "zero-id-basic", normalizeSDK: true, normalizeTestMode: true)
+        try Self.expectFixture(requests[1].body, named: "zero-id-minimal", normalizeSDK: true, normalizeTestMode: true)
     }
 
     @Test func encoderCanRepresentCohortFixtureWithoutDerivingAnIdentifier() throws {
@@ -129,6 +129,16 @@ struct WireTests {
         try Self.expectFixture(encoder.encode(events.map { try JSONEncoder().encode($0) }), named: "cohort-basic")
     }
 
+    @Test func encoderProducesTheBatchTestModeFixture() throws {
+        let event = WireEvent(type: "view", ts: 1_764_145_200, name: "checkout")
+        let encoder = try BatchEncoder(
+            appID: TestEngine.appID, environment: .debug, privacyMode: .zeroId,
+            context: TestEngine.context, sdk: SDKInfo(name: "@periscopiq/web", version: "0.1.0"),
+            testMode: true
+        )
+        try Self.expectFixture(encoder.encode([try JSONEncoder().encode(event)]), named: "batch-test-mode")
+    }
+
     @Test func sharedInfoFixtureIsProducedByTracking() async throws {
         let test = TestEngine(now: { Date(timeIntervalSince1970: 1_764_145_219) })
         test.engine.info("theme", .token("dark"), ts: nil)
@@ -136,7 +146,7 @@ struct WireTests {
         await test.engine.flush()
         let requests = await test.transport.requests
         try #require(requests.count == 1)
-        try Self.expectFixture(requests[0].body, named: "info-basic", normalizeSDK: true)
+        try Self.expectFixture(requests[0].body, named: "info-basic", normalizeSDK: true, normalizeTestMode: true)
     }
 
     @Test func sharedLifecycleShapeIsProducedByForegrounding() async throws {
@@ -197,7 +207,7 @@ struct WireTests {
         await test.engine.flush(background: true)
         let requests = await test.transport.requests
         try #require(requests.count == 2)
-        try Self.expectFixture(requests[1].body, named: "session-basic", normalizeSDK: true)
+        try Self.expectFixture(requests[1].body, named: "session-basic", normalizeSDK: true, normalizeTestMode: true)
     }
 
     @Test func sessionSummaryCapsViewsAndDeduplicatesAndCapsFeatures() throws {
@@ -307,14 +317,17 @@ struct WireTests {
         #expect(Config(appID: TestEngine.appID, ingestKey: TestEngine.ingestKey, options: options) == nil)
     }
 
-    private static func expectFixture(_ actual: Data, named name: String, normalizeSDK: Bool = false) throws {
+    private static func expectFixture(
+        _ actual: Data, named name: String, normalizeSDK: Bool = false, normalizeTestMode: Bool = false
+    ) throws {
         let raw = String(decoding: actual, as: UTF8.self)
         #expect(BatchValidator.validateBatch(rawJSON: raw).isEmpty)
-        let decoded = try JSONDecoder().decode([String: JSONValue].self, from: actual)
+        var decoded = try JSONDecoder().decode([String: JSONValue].self, from: actual)
         var expected = try JSONDecoder().decode([String: JSONValue].self, from: fixture("valid/" + name + ".json"))
         if normalizeSDK {
             expected["sdk"] = .object(["name": .string(SDKInfo.swift.name), "version": .string(SDKInfo.swift.version)])
         }
+        if normalizeTestMode { decoded["test"] = nil }
         #expect(decoded == expected)
     }
 }

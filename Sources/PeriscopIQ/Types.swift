@@ -28,7 +28,7 @@ public enum Environment: Sendable, Equatable, Hashable {
     case production
     /// TestFlight traffic, reported separately from production.
     case testflight
-    /// Development traffic, captured locally with network delivery disabled.
+    /// Development traffic, tagged separately from production.
     case debug
 
     /// Wire-schema value.
@@ -134,6 +134,13 @@ public struct Options: Sendable {
     /// When `true`, events are captured in memory and surfaced via debug
     /// logging only — no network call is ever made. Defaults to `false`.
     public var debug: Bool = false
+    /// Marks batches as test traffic without changing the selected environment.
+    ///
+    /// `nil` (the default) resolves to `true` in DEBUG builds and `false`
+    /// otherwise. Set explicitly to override that build-based default.
+    /// Release and TestFlight builds, including simulator runs, are not marked
+    /// as test unless this option is `true`.
+    public var testMode: Bool? = nil
     /// Explicit debug-logging switch for fixed diagnostic lines.
     /// `nil` (the default) means logging is on in DEBUG builds and off in
     /// release builds. Diagnostics never include the ingest key, request
@@ -167,6 +174,12 @@ public struct Options: Sendable {
     public var optOutPreference: Bool = false
     /// Creates options with the documented defaults.
     public init() {}
+}
+
+extension Options {
+    func resolvedTestMode(isDebugBuild: Bool) -> Bool {
+        testMode ?? isDebugBuild
+    }
 }
 
 /// The collection kill switch (sdk-spec §8).

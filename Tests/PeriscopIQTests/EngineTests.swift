@@ -234,14 +234,17 @@ struct EngineTests {
         #expect(test.diagnostics.all == ["Event captured locally.", "Event dropped (E_NAME_GRAMMAR)."])
     }
 
-    @Test func debugEnvironmentCapturesWithoutSending() async {
+    @Test func debugEnvironmentSendsWithTestMarker() async throws {
         var options = Options()
         options.environment = .debug
         let test = TestEngine(batchSize: 1, options: options)
         test.track("sensitive_event")
         await test.engine.flush()
-        #expect(await test.transport.requests.isEmpty)
-        #expect(test.diagnostics.all == ["Event captured locally."])
+        let requests = await test.transport.requests
+        try #require(requests.count == 1)
+        let envelope = try JSONDecoder().decode([String: JSONValue].self, from: requests[0].body)
+        #expect(envelope["env"] == .string("debug"))
+        #expect(envelope["test"] == .bool(true))
     }
 
     @Test func backgroundDeadlineEvictsOnlyItsOwnBatchBoundary() async throws {

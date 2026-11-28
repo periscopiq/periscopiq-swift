@@ -14,6 +14,10 @@
       "type": "string",
       "enum": ["production", "testflight", "debug"]
     },
+    "test": {
+      "type": "boolean",
+      "description": "Optional marker for test traffic; SDKs emit true only."
+    },
     "sdk": {
       "type": "object",
       "properties": {

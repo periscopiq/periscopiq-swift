@@ -111,7 +111,7 @@ enum MainThreadHangMonitor {
 }
 #endif
 
-#if canImport(MetricKit)
+#if canImport(MetricKit) && !os(tvOS) && !os(watchOS)
 final class MetricKitDiagnosticSubscriber: NSObject, MXMetricManagerSubscriber, @unchecked Sendable {
     static let shared = MetricKitDiagnosticSubscriber()
     private let lock = NSLock()
@@ -145,7 +145,7 @@ enum DiagnosticsRuntime {
             Task { @MainActor in MainThreadHangMonitor.start() }
         }
         #endif
-        #if canImport(MetricKit)
+        #if canImport(MetricKit) && !os(tvOS) && !os(watchOS)
         if options.metricKit {
             MetricKitDiagnosticSubscriber.shared.start()
         }

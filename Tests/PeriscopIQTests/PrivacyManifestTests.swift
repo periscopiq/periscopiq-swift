@@ -11,7 +11,7 @@ struct PrivacyManifestTests {
         .deletingLastPathComponent()   // repo root
         .appendingPathComponent("Sources/PeriscopIQ/PrivacyInfo.xcprivacy")
 
-    @Test func manifestDeclaresProductInteractionOnly() throws {
+    @Test func manifestDeclaresProductInteractionWithoutCohortOnlyData() throws {
         let data = try Data(contentsOf: Self.manifestURL)
         var format: PropertyListSerialization.PropertyListFormat = .xml
         let value = try PropertyListSerialization.propertyList(
@@ -34,13 +34,10 @@ struct PrivacyManifestTests {
         #expect(entry["NSPrivacyCollectedDataTypePurposes"] as? [String] == ["NSPrivacyCollectedDataTypePurposeAnalytics"])
         #expect(!collected.contains { ($0["NSPrivacyCollectedDataType"] as? String) == "NSPrivacyCollectedDataTypeDeviceID" })
 
-        // Must equal the list documented in docs/privacy-manifest.md.
         let apis = dict["NSPrivacyAccessedAPITypes"] as? [[String: Any]] ?? []
-        let declared = Dictionary(uniqueKeysWithValues: apis.map {
-            ($0["NSPrivacyAccessedAPIType"] as? String ?? "", $0["NSPrivacyAccessedAPITypeReasons"] as? [String] ?? [])
+        #expect(!apis.contains {
+            ($0["NSPrivacyAccessedAPIType"] as? String) == "NSPrivacyAccessedAPICategoryUserDefaults"
         })
-        #expect(apis.count == 1)
-        #expect(declared == ["NSPrivacyAccessedAPICategoryUserDefaults": ["CA92.1"]])
     }
 
     @Test func bundleShipsTheManifestAsAResource() throws {

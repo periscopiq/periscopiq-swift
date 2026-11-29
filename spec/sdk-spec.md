@@ -262,6 +262,11 @@ The SDK holds events **only in volatile memory** (in Zero-ID mode, events are ne
 any form). Buffering is in-memory; a submitted batch may be held briefly in a bounded internal
 queue for retries (§6).
 
+Each flush assigns a fresh random UUID as its `Idempotency-Key` request header. The SDK keeps
+that key with the in-memory flush and reuses it for every HTTP retry of those same events; a
+later independent flush gets a new key even when its JSON body is identical. The key is discarded
+when the flush is acknowledged or dropped and is never persisted.
+
 ## 6. Retry, backoff and bounded queue
 
 After a failed or rejected send, the SDK MUST retry following exponential backoff with full jitter:
@@ -284,6 +289,7 @@ SDK MUST NOT throw or block callers.
 | `400 Bad Request`       | Batch malformed (schema violation, oversized, unknown field) | Drop the batch; do NOT retry; surface the error in debug logs. The SDK MUST NOT log the raw body to user-facing surfaces.                                                                                                                   |
 | `401 Unauthorized`      | Invalid ingest key                                           | Do NOT retry. Stop sending permanently for this app instance; surface the error; an app owner MUST rotate the key.                                                                                                                          |
 | `408 Request Timeout`   | Transient request timeout | Retry the batch per §6 with exponential backoff + jitter; drop it after the last allowed attempt. |
+| `409 Conflict`          | Idempotency-key conflict | Drop; do NOT retry with that key. |
 | `413 Payload Too Large` | Batch exceeds limits | Split the failed batch and pending events into smaller batches, reducing the effective batch size by 50% (bounded at 1); retry the smaller chunks. If one event still receives 413, drop only that event and continue. |
 | `429 Too Many Requests` | Rate-limited | Stop sending for the `Retry-After` duration (seconds or HTTP-date, capped at 24 hours). If no header is present, stop for the full backoff interval. After the window, resume; do NOT retry a 429'd batch inside it. |
 | `5xx`                   | Transient server error                                       | Retry the batch per §6 with exponential backoff + jitter; drop the batch after the last allowed attempt.                                                                                                                                    |

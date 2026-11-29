@@ -1,0 +1,6 @@
+# Cohort identifier source only — Cohort mode, never Zero-ID: the file that
+# builds the platform cohort identifier source (IDFV on iOS/tvOS/visionOS/
+# watchOS, a UserDefaults-scoped UUID on macOS, a static string on Linux) and
+# the one-time legacy Keychain-seed deletion. Zero-ID must never touch any of
+# these APIs.
+Sources/PeriscopIQ/CohortIdentifier.swift

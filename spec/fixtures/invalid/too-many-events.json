@@ -1,0 +1,524 @@
+{
+  "v": 1,
+  "appId": "app_test000000000000000000000000",
+  "env": "production",
+  "sdk": {
+    "name": "@periscopiq/web",
+    "version": "0.1.0"
+  },
+  "privacyMode": "zero_id",
+  "context": {
+    "platform": "web",
+    "osMajor": 14,
+    "deviceClass": "desktop",
+    "appVersion": "1.2.3",
+    "locale": "en-US"
+  },
+  "events": [
+    {
+      "type": "view",
+      "name": "event_0",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_1",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_2",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_3",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_4",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_5",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_6",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_7",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_8",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_9",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_10",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_11",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_12",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_13",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_14",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_15",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_16",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_17",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_18",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_19",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_20",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_21",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_22",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_23",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_24",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_25",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_26",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_27",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_28",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_29",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_30",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_31",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_32",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_33",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_34",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_35",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_36",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_37",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_38",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_39",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_40",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_41",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_42",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_43",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_44",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_45",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_46",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_47",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_48",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_49",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_50",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_51",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_52",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_53",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_54",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_55",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_56",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_57",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_58",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_59",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_60",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_61",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_62",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_63",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_64",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_65",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_66",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_67",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_68",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_69",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_70",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_71",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_72",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_73",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_74",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_75",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_76",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_77",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_78",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_79",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_80",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_81",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_82",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_83",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_84",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_85",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_86",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_87",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_88",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_89",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_90",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_91",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_92",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_93",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_94",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_95",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_96",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_97",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_98",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_99",
+      "ts": 1764145200
+    },
+    {
+      "type": "view",
+      "name": "event_100",
+      "ts": 1764145200
+    }
+  ]
+}

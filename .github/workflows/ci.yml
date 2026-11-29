@@ -1,0 +1,66 @@
+name: Swift CI
+
+# Push (all branches) and manual dispatch only. No pull_request trigger is
+# added in this change; branch pushes and workflow_dispatch still cover
+# every PR head through the branch push's status.
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Install Swift 6.4.3
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get -y install binutils-gold libcurl4-openssl-dev
+          curl -fsSL -O "https://download.swift.org/swiftly/linux/swiftly-$(uname -m).tar.gz"
+          tar zxf "swiftly-$(uname -m).tar.gz"
+          ./swiftly init --assume-yes --quiet-shell-followup --skip-install
+          . "${SWIFTLY_HOME_DIR:-$HOME/.local/share/swiftly}/env.sh"
+          hash -r
+          swiftly install 6.4.3 --use --assume-yes
+      - name: Check for external dependencies
+        run: |
+          source ~/.local/share/swiftly/env.sh
+          scripts/check-no-deps.sh
+      - name: Zero-ID API check
+        run: |
+          source ~/.local/share/swiftly/env.sh
+          scripts/check-zero-id-apis.sh
+      - name: Public API compatibility
+        run: |
+          source ~/.local/share/swiftly/env.sh
+          scripts/check-api-diff.sh
+      - name: Conformance fixture check
+        run: scripts/check-conformance-fixtures.sh
+      - name: Quickstart snippet check
+        run: scripts/check-quickstart-snippets.sh
+      - name: Build
+        run: |
+          source ~/.local/share/swiftly/env.sh
+          swift build
+      - name: Build quickstart example
+        run: |
+          source ~/.local/share/swiftly/env.sh
+          swift build --package-path Examples/Quickstart
+      - name: Test
+        run: |
+          source ~/.local/share/swiftly/env.sh
+          swift test --parallel
+      - name: Package size and build time
+        run: |
+          source ~/.local/share/swiftly/env.sh
+          scripts/measure-package.sh

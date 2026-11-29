@@ -1,0 +1,28 @@
+version: 2
+
+# Dependabot for the Swift SDK (#165). The package has zero runtime dependencies by policy
+# (scripts/check-no-deps.sh), so the swift entry mostly guards against one being added.
+# Weekly, grouped; review and merge manually, never auto-merge.
+
+updates:
+  - package-ecosystem: "swift"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    groups:
+      swift:
+        patterns: ["*"]
+    labels:
+      - "dependencies"
+      - "security"
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    groups:
+      actions:
+        patterns: ["*"]
+    labels:
+      - "ci"
+      - "security"

@@ -2,9 +2,9 @@
 
 ## CI
 
-GitHub Actions runs on a private self-hosted Linux ARM64 runner with Swift 6.4 (installed via swiftly in the runner user's home). The workflow triggers on **`push` (all branches) and `workflow_dispatch` only — never `pull_request`**.
+GitHub Actions runs on GitHub-hosted `ubuntu-latest` and installs Swift 6.4.3 with swiftly. The workflow triggers on **`push` (all branches) and `workflow_dispatch` only — never `pull_request`**.
 
-Why no `pull_request` trigger: a `pull_request` run takes its workflow from the PR merge ref, so a fork PR can alter the workflow and schedule jobs on a persistent runner. PR heads are still covered — the branch push run's status reports on the PR.
+Why no `pull_request` trigger: a `pull_request` run takes its workflow from the PR merge ref. PR heads are still covered — the branch push run's status reports on the PR.
 
 Rules: every action pinned by a full commit SHA (`actions/checkout` only if needed), `permissions: contents: read`, no secrets.
 

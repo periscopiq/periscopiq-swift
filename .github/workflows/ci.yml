@@ -1,10 +1,8 @@
 name: Swift CI
 
-# Push (all branches) and manual dispatch only. The self-hosted Linux runner is
-# persistent infrastructure, so no pull_request trigger: a pull_request run
-# takes its workflow from the PR merge ref and cannot reliably be constrained
-# to trusted code. Branch pushes and workflow_dispatch still cover every PR
-# head through the branch push's status.
+# Push (all branches) and manual dispatch only. No pull_request trigger is
+# added in this change; branch pushes and workflow_dispatch still cover
+# every PR head through the branch push's status.
 on:
   push:
   workflow_dispatch:
@@ -14,7 +12,7 @@ permissions:
 
 jobs:
   linux:
-    runs-on: [self-hosted, Linux, ARM64, periscopiq-swift]
+    runs-on: ubuntu-latest
     defaults:
       run:
         shell: bash
@@ -23,6 +21,17 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - name: Install Swift 6.4.3
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get -y install binutils-gold libcurl4-openssl-dev
+          curl -fsSL -O "https://download.swift.org/swiftly/linux/swiftly-$(uname -m).tar.gz"
+          tar zxf "swiftly-$(uname -m).tar.gz"
+          ./swiftly init --assume-yes --quiet-shell-followup --skip-install
+          . "${SWIFTLY_HOME_DIR:-$HOME/.local/share/swiftly}/env.sh"
+          hash -r
+          swiftly install 6.4.3 --use --assume-yes
       - name: Check for external dependencies
         run: |
           source ~/.local/share/swiftly/env.sh

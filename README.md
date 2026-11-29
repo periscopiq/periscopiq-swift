@@ -16,7 +16,7 @@ In Xcode, choose **File → Add Package Dependencies**, enter `https://github.co
 | watchOS | 9 |
 | visionOS | 1 |
 
-The package builds and tests on Linux. CI uses Swift 6.4 on a private Linux ARM64 runner. Apple platform builds run locally using Xcode.
+The package builds and tests on Linux. CI uses Swift 6.4.3 on GitHub-hosted `ubuntu-latest`. Apple platform builds run locally using Xcode.
 
 ## Quick start
 

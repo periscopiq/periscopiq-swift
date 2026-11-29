@@ -3,7 +3,7 @@ set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 # Baseline: explicit argument, else the latest release tag, else the pre-release commit.
-baseline="${1:-$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null || echo 90a94e8)}"
+baseline="${1:-$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null || git rev-list --max-parents=0 HEAD | tail -1)}"
 echo "API baseline: $baseline"
 if ! git rev-parse --verify "${baseline}^{commit}" >/dev/null 2>&1; then
     echo "API baseline '$baseline' is not available in this checkout." >&2

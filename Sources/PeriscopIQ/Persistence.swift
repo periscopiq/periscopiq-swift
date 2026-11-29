@@ -26,8 +26,8 @@ internal protocol DefaultsSeam: Sendable {
 
 /// File-system seam.
 ///
-/// The Zero-ID path never writes through this seam. It is reserved for the
-/// planned Cohort mode and for tests that inject recording fakes.
+/// The Zero-ID path never writes through this seam. It is reserved for Cohort
+/// mode and for tests that inject recording fakes.
 internal protocol FileSeam: Sendable {
     func writeData(_ data: Data, to destination: URL) throws
     func data(from source: URL) throws -> Data

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Per-flush `Idempotency-Key` (server review H13):** every flush sends a fresh random UUID in the `Idempotency-Key` header and reuses it for all retries of those events, so the server deduplicates retries without collapsing independent flushes that happen to have identical bodies. The key lives only in memory.
 - **Opt-in diagnostics (#119):** added individually disabled launch-time and hang collectors (reported as `perf.launch_time` and `perf.hang` value events, since the server reserves `app.*`), MetricKit support where available, bucket-only `measure(operation:)` recording, and a redacted error API. Zero-ID diagnostics remain volatile; error descriptions, user info, paths, and stack traces are not sent.
 - **Release readiness (#121):** added a semantic-version/API-stability policy, `VERSION`, DocC catalog and Apple-machine check, API-diff CI check, and package size/build-time measurement script. Initial API baseline is commit `90a94e8`; tags and releases remain owner actions.
 - **Privacy manifest (#116):** the bundled manifest declares Product Interaction for Analytics (not linked, not tracking), with no tracking domains, UserDefaults API, or Device ID. Cohort apps add Device ID, and macOS Cohort apps add UserDefaults `CA92.1`, to their own manifests. Optional app-enabled diagnostics are documented without default declarations; privacy guidance explains that the `Locale.current` region in `locale` is the coarse region source.

@@ -34,7 +34,7 @@ Cohort requires server approval for the app. In Cohort mode the SDK resolves the
 - **macOS:** a random UUID, generated once and persisted in a UserDefaults suite scoped to the app ID (`app.periscopiq.swift.<appID>`).
 - **Linux / other:** a static string derived from the platform and the app version — `<platform>-static-<appVersion>` — documented as not unique per user.
 
-An optional `setUserIdentifier(_:)` lets the app supply a cross-device identity; `nil` reverts to the platform default. The raw identifier — and the optional app-supplied `clientSalt` — never leave the device. Only the hash leaves, derived as `cohortHash = hex(SHA-256(utf8(identifier + clientSalt)))` (64 lowercase hex), mixed with the app ID server-side into the stored salted hash.
+An optional `setUserIdentifier(_:)` lets the app supply a cross-device identity; `nil` reverts to the platform default. The raw identifier — and the optional app-supplied `clientSalt` — never leave the device. Only the hash leaves, derived as `cohortHash = hex(SHA-256(utf8(identifier + clientSalt)))` (64 lowercase hex); the server stores HMAC-SHA-256 keyed with the app's per-app secret over `cohortHash + appId` (privacy-spec §3.3).
 
 On first run in Cohort mode the SDK performs a one-time deletion of any legacy PeriscopIQ Keychain seed item (the removed random-install-value storage). The identifier source is not read after that — it is never re-created in Zero-ID.
 

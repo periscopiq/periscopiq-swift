@@ -84,6 +84,19 @@ struct EngineTests {
         #expect(Set(requests.map(\.body)).count == 1)
     }
 
+    @Test func independentFlushesGetDistinctIdempotencyKeys() async throws {
+        let test = TestEngine(batchSize: 1)
+        test.track("same")
+        test.track("same")
+        try #require(await eventually { await test.transport.requests.count == 2 })
+        let requests = await test.transport.requests
+        let keys = requests.compactMap { $0.headers["Idempotency-Key"] }
+        #expect(keys.count == 2)
+        #expect(keys[0] != keys[1])
+        let request = URLSessionTransport.urlRequest(requests[0])
+        #expect(request.value(forHTTPHeaderField: "Idempotency-Key") == keys[0])
+    }
+
     @Test func retriesRequestTimeout() async throws {
         let test = TestEngine(batchSize: 1, script: [.response(.init(statusCode: 408))])
         test.track("timeout")
@@ -193,6 +206,11 @@ struct EngineTests {
         await test.engine.flush()
         let requests = await test.transport.requests
         #expect(try requests.map { try events(in: [$0]).count } == [4, 2, 1, 1, 1, 1, 1])
+        let keys = requests.compactMap { $0.headers["Idempotency-Key"] }
+        #expect(keys.count == requests.count)
+        let bodiesByKey = Dictionary(grouping: requests, by: { $0.headers["Idempotency-Key"] ?? "" })
+            .mapValues { Set($0.map(\.body)) }
+        #expect(bodiesByKey.values.allSatisfy { $0.count == 1 })
         let batches = try requests.map { request in
             try events(in: [request]).compactMap { $0["name"] }
         }

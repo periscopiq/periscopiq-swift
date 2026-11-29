@@ -1,14 +1,19 @@
 #!/usr/bin/env bash
-# Zero-ID mode source check (issue #116).
+# Storage-free privacy guard (G6): no device identifiers or device storage APIs.
 #
-# Sensitive APIs may appear only in the file allow-listed for Cohort storage.
-# Device identifiers, preferences, file storage, and required-reason APIs
-# remain prohibited throughout Sources/.
+# Cohort-only identifier/storage APIs (the UserDefaults suite on macOS, IDFV,
+# the legacy Keychain-seed deletion) may appear only in files listed in
+# scripts/check-zero-id-apis.allowlist. Everything else is forbidden throughout
+# Sources/, including in allowlisted files. Comment-only lines are ignored.
 
 set -euo pipefail
-cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-allowlist_file="scripts/check-zero-id-apis.allowlist"
+script_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+root="${1:-$script_root}"
+root="$(cd "$root" && pwd)"
+source_root="$root/Sources"
+allowlist_file="$root/scripts/check-zero-id-apis.allowlist"
+if [[ ! -f "$allowlist_file" ]]; then allowlist_file="$script_root/scripts/check-zero-id-apis.allowlist"; fi
 allowed_files=()
 if [[ -f "$allowlist_file" ]]; then
     while IFS= read -r line || [[ -n "$line" ]]; do
@@ -21,65 +26,65 @@ if [[ -f "$allowlist_file" ]]; then
 fi
 
 is_allow_listed() {
-    local rel="$1" entry
-    for entry in "${allowed_files[@]}"; do
-        [[ "$entry" == "$rel" ]] && return 0
+    local entry
+    for entry in "${allowed_files[@]+"${allowed_files[@]}"}"; do
+        [[ "$entry" == "$1" ]] && return 0
     done
     return 1
 }
 
-# Cohort-storage APIs: prohibited throughout Sources/, except in the file
-# allow-listed below (the Cohort identifier source). The allow-list is
-# evaluated per pattern: a line names a file that may use the storage APIs.
-cohort_storage=("SecItemDelete" "UserDefaults(" "identifierForVendor")
+if [[ ! -d "$source_root" ]]; then
+    echo "Storage-free privacy guard failed: missing Sources/ under '$root'." >&2
+    exit 1
+fi
 
-# Never allowed anywhere — advertising identifiers, system/uptime signals and
-# unrelated platform APIs.
-never=(
-    "FileManager"
-    "SecKey"
-    "advertisingIdentifier"
-    "ASIdentifierManager"
-    "systemUptime"
-    "mach_absolute_time"
-    "creationDate"
-    "modificationDate"
-    "volumeAvailableCapacity"
-    "activeKeyboards"
+cohort_only=(
+    'UserDefaults[[:space:]]*(\.|\()'
+    'identifierForVendor'
+    'SecItem(Add|CopyMatching|Update|Delete)'
+)
+
+forbidden=(
+    'advertisingIdentifier|ASIdentifierManager|IDFA'
+    'DCDevice|DeviceCheck'
+    'FileManager|FileHandle|NSFileCoordinator|NSUbiquitousKeyValueStore|CFPreferences'
+    'sqlite3_(open|exec|prepare)|CoreData|SQLite|SwiftData|ModelContext|NSPersistent(Store|Container)'
+    '@(AppStorage|SceneStorage)|OutputStream|NSKeyedArchiver|PropertyListEncoder'
+    '(^|[^[:alnum:]_])(open|fopen)[[:space:]]*\('
+    '\.write[[:space:]]*\([[:space:]]*to:'
+    'HTTPCookieStorage|HTTPCookie|URLCache'
+    'localStorage|sessionStorage|IndexedDB|SharedPreferences|AsyncStorage'
+    'getifaddrs|inet_ntop|inet_pton|sockaddr_in|ipAddress|IPAddress'
+    'systemUptime|mach_absolute_time|volumeAvailableCapacity|activeKeyboards'
 )
 
 file_count=0
-for file in $(find Sources -name '*.swift' -type f | sort); do file_count=$((file_count + 1)); done
+while IFS= read -r -d '' _; do file_count=$((file_count + 1)); done < <(
+    find "$source_root" -type f -name '*.swift' -print0
+)
 if [[ "$file_count" -eq 0 ]]; then
-    echo "Zero-ID forbidden-API check failed: no Swift sources found under Sources/." >&2
+    echo "Storage-free privacy guard failed: no Swift sources found under Sources/." >&2
     exit 1
 fi
 
 fail=0
 while IFS= read -r -d '' file; do
-    rel="${file#./}"
-    for pattern in "${never[@]}"; do
-        if ! grep -n -F -e "$pattern" "$file" >/dev/null 2>&1; then
-            continue
+    rel="${file#"$root"/}"
+    code="$(grep -vE '^[[:space:]]*//' "$file" || true)"
+    patterns=("${forbidden[@]}")
+    if ! is_allow_listed "$rel"; then patterns+=("${cohort_only[@]}"); fi
+    for pattern in "${patterns[@]}"; do
+        if grep -En "$pattern" <<< "$code" >/dev/null 2>&1; then
+            echo "::error::$rel contains forbidden storage or identifier API:"
+            grep -En "$pattern" <<< "$code" | sed -n '1,5p'
+            fail=1
         fi
-        echo "::error::$rel contains forbidden API '$pattern':"
-        grep -n -F -e "$pattern" "$file" | head -5
-        fail=1
     done
-    if ! is_allow_listed "$rel"; then
-        for pattern in "${cohort_storage[@]}"; do
-            if grep -n -F -e "$pattern" "$file" >/dev/null 2>&1; then
-                echo "::error::$rel contains cohort-storage API '$pattern':"
-                grep -n -F -e "$pattern" "$file" | head -5
-                fail=1
-            fi
-        done
-    fi
-done < <(find Sources -name '*.swift' -type f -print0)
+done < <(find "$source_root" -type f -name '*.swift' -print0)
 
 if [[ "$fail" -ne 0 ]]; then
-    echo "Zero-ID forbidden-API check failed. See above." >&2
+    echo "Storage-free privacy guard failed. See above." >&2
     exit 1
 fi
 
-echo "Zero-ID forbidden-API check passed (${file_count} Swift files)."
+echo "Storage-free privacy guard passed (${file_count} Swift files)."

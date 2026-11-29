@@ -22,6 +22,8 @@ protocol Transport: Sendable {
 
 /// Uses a foreground, ephemeral session with no credential, cookie or cache stores.
 struct URLSessionTransport: Transport {
+    static let maxRetryAfterSeconds: TimeInterval = 86_400
+
     private final class Delegate: NSObject, URLSessionTaskDelegate {
         func urlSession(
             _ session: URLSession,
@@ -68,7 +70,8 @@ struct URLSessionTransport: Transport {
     static func parseRetryAfter(_ raw: String?, now: Date = Date()) -> TimeInterval? {
         guard let raw = raw?.trimmingCharacters(in: .whitespaces), !raw.isEmpty else { return nil }
         if raw.utf8.allSatisfy({ (48...57).contains($0) }) {
-            return min(Double(raw) ?? .infinity, .greatestFiniteMagnitude)
+            guard let seconds = Double(raw) else { return nil }
+            return seconds.isFinite ? min(seconds, maxRetryAfterSeconds) : maxRetryAfterSeconds
         }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
@@ -76,7 +79,9 @@ struct URLSessionTransport: Transport {
         for format in ["EEE, dd MMM yyyy HH:mm:ss 'GMT'", "EEEE, dd-MMM-yy HH:mm:ss 'GMT'", "EEE MMM d HH:mm:ss yyyy"] {
             formatter.dateFormat = format
             if let date = formatter.date(from: raw) {
-                return max(0, date.timeIntervalSince(now))
+                let delay = date.timeIntervalSince(now)
+                guard delay.isFinite else { return delay > 0 ? maxRetryAfterSeconds : 0 }
+                return min(max(0, delay), maxRetryAfterSeconds)
             }
         }
         return nil

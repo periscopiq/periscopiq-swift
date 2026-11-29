@@ -82,6 +82,13 @@ The consent gate is gone. The collection kill switch is the per-app `preConsentC
 
 Review the app's manifest and App Store answers with counsel, including any required-reason APIs used by host-owned persistence.
 
+## Draft store disclosures (pending legal review)
+
+These snippets are drafts pending legal review; verify them against your app's complete data flows.
+
+- **Apple:** Product Interaction (and Diagnostics when you enable diagnostics) — **Not Linked to You**, **Not used for tracking**. Never answer "Data Not Collected".
+- **Google Play Data safety:** App interactions (and diagnostics when enabled) — collected, not shared, no identifiers in Zero-ID. Never answer "Data Not Collected".
+
 ## Manual validation
 
 Archive a sample app that integrates the package, open the archive and choose Generate Privacy Report in Xcode. Confirm the SDK manifest is included and the combined report matches the tables above. This step is manual and has not been run in CI.

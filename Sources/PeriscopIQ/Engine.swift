@@ -843,20 +843,21 @@ private actor Pipeline {
             stopped = true
             discard()
         case 413:
-            log("Ingest rejected an oversized batch (413).")
-            if batch.events.count == 1 && batchSize == 1 {
-                stopped = true
-                discard()
+            if batch.events.count == 1 {
+                log("Ingest rejected an oversized event (413).")
             } else {
+                log("Ingest rejected an oversized batch (413); retrying smaller batches.")
                 batchSize = max(1, batchSize / 2)
-                shrinkPendingBatches()
+                pending = shrinkBatches([batch] + pending)
+                enforceQueueLimit()
             }
         case 429:
             let hint = response?.retryAfterSeconds
-            let delay = hint.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil } ?? backoff(batch.attempts)
+            let delay = hint.flatMap { $0.isFinite && $0 >= 0 ? min($0, URLSessionTransport.maxRetryAfterSeconds) : nil }
+                ?? backoff(batch.attempts)
             retry(batch)
             pause(delay)
-        case 0, 500...599:
+        case 0, 408, 500...599:
             if retry(batch) { pause(dependencies.jitter(backoff(batch.attempts))) }
         default:
             log("Ingest rejected a batch.")
@@ -893,8 +894,8 @@ private actor Pipeline {
         sendNext()
     }
 
-    private func shrinkPendingBatches() {
-        pending = pending.flatMap { batch -> [Batch] in
+    private func shrinkBatches(_ batches: [Batch]) -> [Batch] {
+        batches.flatMap { batch -> [Batch] in
             guard batch.events.count > batchSize else {
                 var batch = batch
                 if batch.events.count == batchSize { batch.ready = true }
@@ -906,7 +907,6 @@ private actor Pipeline {
                 return part
             }
         }
-        enforceQueueLimit()
     }
 
     private func finishWaiters() {

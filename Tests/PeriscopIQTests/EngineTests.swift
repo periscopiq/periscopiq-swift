@@ -84,6 +84,16 @@ struct EngineTests {
         #expect(Set(requests.map(\.body)).count == 1)
     }
 
+    @Test func retriesRequestTimeout() async throws {
+        let test = TestEngine(batchSize: 1, script: [.response(.init(statusCode: 408))])
+        test.track("timeout")
+        try #require(await eventually { await test.timers.has(.retry) })
+        #expect(await test.timers.fire(.retry) == 0.25)
+        await test.engine.flush()
+        #expect(await test.transport.requests.count == 2)
+        #expect(Set(await test.transport.requests.map(\.body)).count == 1)
+    }
+
     @Test func rateLimitPausesAllBatchesAndConsumesAttempts() async throws {
         let test = TestEngine(batchSize: 1, script:
             [.response(.init(statusCode: 429, retryAfterSeconds: 17))]
@@ -125,6 +135,8 @@ struct EngineTests {
         for value in ["-1", "0.5", "nan", "inf", "garbage", ""] {
             #expect(URLSessionTransport.parseRetryAfter(value, now: date) == nil)
         }
+        #expect(URLSessionTransport.parseRetryAfter("999999999999999999999999999999", now: date)
+            == URLSessionTransport.maxRetryAfterSeconds)
     }
 
     @Test func dropsOldestUnsentBatchesWhileTransportIsStalled() async throws {
@@ -173,16 +185,26 @@ struct EngineTests {
         #expect(try events(in: await test.transport.requests).map { $0["name"] } == [.string("bad"), .string("unauthorized")])
     }
 
-    @Test func tooLargeDropsRejectedBatchAndShrinksUntilMinimum() async throws {
+    @Test func oversizedBatchesAreSplitAndOnlyUnsendableEventsAreDropped() async throws {
         let test = TestEngine(batchSize: 4, script: Array(repeating: .response(.init(statusCode: 413)), count: 3))
-        for size in [4, 2, 1] {
-            for index in 0..<size { test.track("event_\(index)") }
-            await test.engine.flush()
-        }
-        test.track("stopped")
+        for index in 0..<4 { test.track("event_\(index)") }
+        await test.engine.flush()
+        test.track("after_413")
         await test.engine.flush()
         let requests = await test.transport.requests
-        #expect(try requests.map { try events(in: [$0]).count } == [4, 2, 1])
+        #expect(try requests.map { try events(in: [$0]).count } == [4, 2, 1, 1, 1, 1, 1])
+        let batches = try requests.map { request in
+            try events(in: [request]).compactMap { $0["name"] }
+        }
+        #expect(batches == [
+            [.string("event_0"), .string("event_1"), .string("event_2"), .string("event_3")],
+            [.string("event_0"), .string("event_1")],
+            [.string("event_0")],
+            [.string("event_1")],
+            [.string("event_2")],
+            [.string("event_3")],
+            [.string("after_413")]
+        ])
     }
 
     @Test func publicAPIIsSafeBeforeConfigure() async throws {

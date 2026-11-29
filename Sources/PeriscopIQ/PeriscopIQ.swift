@@ -213,11 +213,11 @@ enum PlatformContext {
               let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
               BatchValidator.matches(BatchValidator.semverRegex, appVersion)
         else { return nil }
-        var tag = language
-        if let region = locale.region?.identifier.uppercased() {
-            tag += "-" + region
-        }
-        guard BatchValidator.matches(BatchValidator.localeRegex, tag) else { return nil }
+        guard let tag = LocaleTag.normalize(
+            language: language,
+            script: locale.language.script?.identifier,
+            region: locale.region?.identifier
+        ) else { return nil }
         let osMajor = ProcessInfo.processInfo.operatingSystemVersion.majorVersion
         guard (0...BatchValidator.maxSafeInteger).contains(Int64(osMajor)) else { return nil }
 

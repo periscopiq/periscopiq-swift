@@ -11,7 +11,7 @@ Rules: every action pinned by a full commit SHA (`actions/checkout` only if need
 ## Local verification
 
 - `scripts/check-no-deps.sh` — zero external dependencies
-- `scripts/check-zero-id-apis.sh` — Zero-ID source allow-list
+- `scripts/check-zero-id-apis.sh` — storage-free privacy guard (G6); Cohort-only files are allow-listed in `scripts/check-zero-id-apis.allowlist`
 - `scripts/check-api-diff.sh 90a94e8` — public API compatibility against the documented initial baseline
 - `scripts/measure-package.sh` — release build time and compiled artifact thresholds
 - `swift build` and `swift test` on this Mac (keep the code Linux-safe)

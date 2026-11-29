@@ -24,6 +24,8 @@ jobs:
       - name: Install Swift 6.4.3
         run: |
           set -euo pipefail
+          sudo apt-get update
+          sudo apt-get -y install binutils-gold libcurl4-openssl-dev
           curl -fsSL -O "https://download.swift.org/swiftly/linux/swiftly-$(uname -m).tar.gz"
           tar zxf "swiftly-$(uname -m).tar.gz"
           ./swiftly init --assume-yes --quiet-shell-followup --skip-install

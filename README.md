@@ -1,5 +1,8 @@
 # PeriscopIQ Swift SDK
 
+[![Swift CI](https://github.com/periscopiq/periscopiq-swift/actions/workflows/ci.yml/badge.svg)](https://github.com/periscopiq/periscopiq-swift/actions/workflows/ci.yml)
+[![MIT License](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
 PeriscopIQ is a privacy-first product analytics SDK for Apple apps. It uses Swift 6 language mode and has zero external dependencies.
 
 ## Install
@@ -142,6 +145,10 @@ The bundled `PrivacyInfo.xcprivacy` declares no tracking, no tracking domains, a
 - Diagnostics are off by default and app-enabled. When enabled, launch/hang/duration buckets are Performance Data and sanitized explicit errors are Other Diagnostic Data; these are not default-declared in the bundled manifest. Apps that enable diagnostics should declare the applicable data types in their own manifest and privacy answers.
 
 No ATT prompt is needed in either mode. Full App Store answers and a copy-paste snippet: [docs/privacy-manifest.md](docs/privacy-manifest.md).
+
+## Privacy and audit
+
+Read the [privacy guarantees](https://docs.periscopiq.com/privacy/guarantees/) and [privacy-label guidance](https://docs.periscopiq.com/privacy/privacy-labels/), along with this SDK's [privacy manifest guidance](docs/privacy-manifest.md). Audit coverage includes [StorageTests](Tests/PeriscopIQTests/StorageTests.swift), [StorageGuardTests](Tests/PeriscopIQTests/StorageGuardTests.swift), [PrivacyManifestTests](Tests/PeriscopIQTests/PrivacyManifestTests.swift), [ConformanceDriverTests](Tests/PeriscopIQTests/ConformanceDriverTests.swift), and the [zero-ID API check](scripts/check-zero-id-apis.sh).
 
 ## Verify locally
 

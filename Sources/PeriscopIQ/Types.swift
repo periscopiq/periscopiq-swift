@@ -123,9 +123,10 @@ public struct Options: Sendable {
     /// Environment tag.
     ///
     /// When `nil` (the default), the environment is detected: DEBUG builds
-    /// report `.debug`; release builds on Apple platforms read the App Store
-    /// receipt and report `.testflight` for a `sandboxReceipt` bundle or
-    /// `.production` otherwise. Other release builds default to `.production`.
+    /// report `.debug`; other builds read the coarse StoreKit App Store
+    /// environment (`.production` → `.production`, `.sandbox` → `.testflight`,
+    /// `.xcode` → `.debug`) and fall back to `.production` when it cannot be
+    /// read.
     public var environment: Environment? = nil
     /// Maximum number of events per batch (1–100). Defaults to 25.
     public var batchSize: Int = 25
@@ -279,6 +280,25 @@ public struct ValueOptions: Sendable {
     public init() {}
 }
 
+/// Options for a `transition` event (aggregate stage→stage edge).
+public struct TransitionOptions: Sendable {
+    /// Unix-second timestamp, using the same rules as ``EventOptions/ts``.
+    public var ts: Int64? = nil
+    /// Position in the flow, 1–20.
+    public var stepIndex: Int? = nil
+    /// At most 2 params; keys match `^[A-Za-z][A-Za-z0-9_.-]{0,31}$` (trimmed);
+    /// string values at most 100 UTF-16 code units, numbers follow the ingest
+    /// number policy (integers < 2^24, non-integer floats |v| ≤ 1e12), booleans allowed.
+    public var params: [String: ParamValue]? = nil
+
+    /// Creates options with the documented defaults.
+    public init(ts: Int64? = nil, stepIndex: Int? = nil, params: [String: ParamValue]? = nil) {
+        self.ts = ts
+        self.stepIndex = stepIndex
+        self.params = params
+    }
+}
+
 // MARK: - Event model
 
 /// A numeric or textual event parameter value accepted by the tracking API.
@@ -322,14 +342,28 @@ struct Config: Sendable {
     let endpoint: URL
     let options: Options
 
-    init?(appID: String, ingestKey: String, options: Options) {
+    /// Everything `init?` validates except the environment, which is resolved in the
+    /// pipeline (the StoreKit reading for a nil environment is async).
+    static func shapeValid(appID: String, ingestKey: String, options: Options) -> Bool {
         guard BatchValidator.matches(BatchValidator.appIDRegex, appID),
-              options.environment != nil,
               (1...100).contains(options.batchSize),
               (1...600).contains(options.flushIntervalSeconds),
               options.clientSalt.count <= 64,
               !ingestKey.isEmpty,
               ingestKey.utf8.allSatisfy({ (0x21...0x7E).contains($0) })
+        else { return false }
+        let origin = "https://ingest.periscopiq.com"
+        let endpoint = options.endpoint ?? URL(string: origin + "/v1/ingest")!
+        return endpoint.scheme?.lowercased() == "https"
+            && endpoint.host != nil && !(endpoint.host ?? "").isEmpty
+            && endpoint.user == nil && endpoint.password == nil
+            && endpoint.query == nil && endpoint.fragment == nil
+            && endpoint.path == "/v1/ingest"
+    }
+
+    init?(appID: String, ingestKey: String, options: Options) {
+        guard Self.shapeValid(appID: appID, ingestKey: ingestKey, options: options),
+              options.environment != nil
         else { return nil }
 
         let environment = options.environment!

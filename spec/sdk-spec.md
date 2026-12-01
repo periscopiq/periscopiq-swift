@@ -25,6 +25,7 @@ wire schema (`batch.v1`, `v: 1`) in `packages/schemas`; the privacy-mode values 
 | `event(name, options?)`        | Send a generic `event`.                                                                            |
 | `value(name, value, options?)` | Send a `value` event carrying a numeric `value` (and optional `unit`).                             |
 | `info(name, value, options?)`  | Send an `info` event (configuration-state count).                                                  |
+| `transition(flow, from, to, options?)` | Send an aggregate-only stage→stage edge inside one named flow.                                |
 | `flush()`                      | Flush any buffered events immediately (idempotent).                                                |
 | `optOut()`                     | Permanently stop sending events (app-level opt-out — the app persists the choice).                 |
 | `optIn()`                      | Re-enable sending after an opt-out.                                                                |
@@ -93,6 +94,7 @@ feature(name, { ts?, params? }?)
 event(name, { ts?, params? }?)
 value(name, value, { ts?, params?, unit? }?)
 info(name, value, { ts? }?)
+transition(flow, from, to, { ts?, stepIndex?, params? }?)
 flush(): Promise<void>
 optOut(): void   // stops sending; the app (not the SDK) persists the preference
 optIn(): void    // re-enables sending after an opt-out
@@ -102,7 +104,7 @@ setUserIdentifier(_: String?)  // cross-device identity (Cohort mode only); nil 
 `ts` defaults to the current time; in `zero_id` mode the SDK MUST quantize it to a multiple of
 60 seconds before sending (or reject the event if an explicit `ts` would not be coarse).
 
-`view`/`feature`/`event`/`value`/`info` return synchronously; delivery is asynchronous.
+`view`/`feature`/`event`/`value`/`info`/`transition` return synchronously; delivery is asynchronous.
 
 ## 2. Session tracking (#175)
 
@@ -212,6 +214,32 @@ are also counted as sent — the server never dedupes across sends.
 
 Closed-schema allowed values (#28) and small-count thresholds (#33) are M2 — the server enforces
 them at write time when they land; until then, every accepted info event is counted.
+
+## 3.4 Transition events (#257)
+
+Aggregate-only stage→stage edges inside one named flow (`gameplay`, `onboarding`, `store`):
+
+```
+{ "type": "transition", "flow": "<flow grammar>", "from": "<stage grammar>",
+  "to": "<stage grammar>", "stepIndex": <1..20, optional>,
+  "params": { "<low-cardinality key>": <value>, ... },  // at most 2, optional
+  "ts": <unix seconds>, "cohortHash": "<64 lowercase hex>" }  // cohort mode only
+```
+
+- `flow` — 1–48 characters matching `^[a-z][a-z0-9_-]{0,47}$`.
+- `from` / `to` — 1–64 characters matching `^[a-z][a-z0-9_.]{0,63}$` (the stage-name grammar).
+- `stepIndex` — optional, an integer 1 through 20.
+- `params` — optional, at most 2 entries; keys match `^[A-Za-z][A-Za-z0-9_.-]{0,31}$` and are
+  trimmed (no leading/trailing whitespace); values are strings of at most 100 UTF-16 code units,
+  finite numbers (integers below 2^24, non-integer floats with |v| ≤ 1e12) or booleans.
+- `ts` — unix seconds, a multiple of 60 in `zero_id` mode (like every other event).
+- **Aggregate-only** — a transition carries no `name`, no `sessionSeq`, and never a cohort hash
+  in `zero_id` mode. In Cohort mode the SDK MUST send the derived `cohortHash` (the same derivation
+  used for the other event types). Transient single-edge timelines are never stored.
+- Identifier heuristics are applied to `flow`, `from`, `to`, and `params` — identifier-like
+  values are rejected (`E_PII_REJECTED`).
+- Any malformed input is dropped with a fixed diagnostic, never sent. Transitions are not
+  activity: they never create, end, or extend a session.
 
 ## 4. Automatic app lifecycle events (#177)
 

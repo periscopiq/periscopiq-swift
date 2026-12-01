@@ -73,6 +73,24 @@ Use `info` for configuration values such as a theme or a feature flag. The first
 
 At most **100 distinct info names** are admitted per session. A further distinct name is dropped with the fixed diagnostic `Info dropped (admission cap reached).`; the dedup set itself is bounded for the session's lifetime. Malformed calls are diagnostics, not tracking events, and never consume the 1,000-command mailbox budget that valid tracking commands share.
 
+## Transition flows
+
+Use `PeriscopIQ.transition(flow:from:to:options:)` for aggregate-only stage→stage edges inside one named flow — e.g. a gameplay funnel `home → mode_select → lobby → game_started`. Each call records one edge; the server aggregates daily counts and draws the Sankey graph.
+
+- `flow` — the flow namespace, 1–48 chars matching `^[a-z][a-z0-9_-]{0,47}$`.
+- `from` / `to` — the stage names, 1–64 chars matching `^[a-z][a-z0-9_.]{0,63}$`.
+- `options.stepIndex` — optional integer 1–20 (the position in the flow).
+- `options.params` — at most 2 low-cardinality segmentation params; keys match `^[A-Za-z][A-Za-z0-9_.-]{0,31}$` and are trimmed; values are strings of at most 100 UTF-16 code units, finite numbers (integers below 2^24, non-integer floats with |v| ≤ 1e12), or booleans.
+
+A `transition` event is aggregate-only by design: it never carries a name, a session sequence number, or a cohort hash in Zero-ID mode. In Cohort mode the SDK carries the derived cohort hash it already derives for other events. Identifier heuristics run on `flow`, `from`, `to`, and `params` — identifier-like values are dropped with `E_PII_REJECTED`. Malformed input is dropped with a fixed diagnostic, never sent. Transitions are not session activity: they never start, end, or extend a session.
+
+```swift
+var options = TransitionOptions()
+options.stepIndex = 2
+options.params = ["mode": .string("lan_party")]
+PeriscopIQ.transition(flow: "gameplay", from: "lobby", to: "game_started", options: options)
+```
+
 ## Automatic lifecycle events
 
 | Event | Default | When it runs |
@@ -92,7 +110,7 @@ Diagnostics are individually disabled by default. Enable only the collectors the
 
 ## Environment, debug, and opt-out
 
-The explicit `options.environment` selects `.production`, `.testflight`, or `.debug`. If omitted, DEBUG builds use `.debug`. Apple release builds with a sandbox App Store receipt use `.testflight`, and other release builds use `.production`.
+The explicit `options.environment` selects `.production`, `.testflight`, or `.debug`. If omitted, DEBUG builds use `.debug`. Other builds read the coarse StoreKit App Store environment — `.production` → `.production`, `.sandbox` (TestFlight) → `.testflight`, `.xcode` → `.debug` — and fall back to `.production` when it cannot be read (unit-test runs, non-App-Store installs). The receipt-based heuristic is no longer used.
 
 DEBUG builds send events to the selected environment and mark each batch with `"test": true` by default. `options.testMode` can override this: `nil` (default) means automatic from the build (`true` in DEBUG, `false` otherwise), and explicit `true`/`false` values enable or disable the marker. Release builds are not test traffic even on a simulator or in TestFlight unless the app explicitly sets `testMode = true`. Test mode does not change `environment`.
 

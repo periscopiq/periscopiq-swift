@@ -45,8 +45,38 @@ struct ProbeTests {
 
     @Test func defaultProbeInDebugBuilds() async throws {
         #if DEBUG
-        #expect(DefaultEnvironmentProbe().environment() == .debug)
+        #expect(await DefaultEnvironmentProbe().environment() == .debug)
         #endif
+    }
+
+    // MARK: - StoreKit 2 environment mapping (#255)
+
+    @Test(arguments: [
+        (false, AppStoreEnvironment.sandbox, Environment.testflight),
+        (false, AppStoreEnvironment.production, Environment.production),
+        (false, AppStoreEnvironment.xcode, Environment.debug),
+        (true, AppStoreEnvironment.production, Environment.debug),
+        (true, AppStoreEnvironment.sandbox, Environment.debug),
+        (false, nil, Environment.production)
+    ])
+    func debugAndStoreKitMappingIsExplicit(debugBuild: Bool, appStore: AppStoreEnvironment?, expected: Environment) async throws {
+        #expect(DefaultEnvironmentProbe.resolveEnvironment(debugBuild: debugBuild, appStore: appStore) == expected)
+    }
+
+    @Test func releaseProbingWithNoReadableStoreKitFallsBackToProduction() async {
+        // The probe is sync-readable only in release; in DEBUG builds the compile-time
+        // flag wins, so this test asserts the release-mode mapping via the static seam.
+        #expect(DefaultEnvironmentProbe.resolveEnvironment(debugBuild: false, appStore: nil) == .production)
+    }
+
+    @Test func defaultProbeReadsTheInjectedStoreKitEnvironment() async throws {
+        let test = DefaultEnvironmentProbe(appStoreEnvironment: { .sandbox })
+        // Compile-time default in DEBUG builds is .debug; exercise the resolved value
+        // through the static seam to keep the mapping covered in both build configs.
+        #expect(DefaultEnvironmentProbe.resolveEnvironment(
+            debugBuild: DefaultEnvironmentProbe.isDebugBuild,
+            appStore: await test.appStoreEnvironment()
+        ) == (DefaultEnvironmentProbe.isDebugBuild ? .debug : .testflight))
     }
 
     /// The default probe with production configured: a preview never sends and

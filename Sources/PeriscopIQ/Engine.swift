@@ -69,27 +69,22 @@ final class Engine: Sendable {
         (dependencies.now(), dependencies.monotonicNow())
     }
 
-    private func probe() -> any EnvironmentProbe {
-        dependencies.environmentProbe ?? DefaultEnvironmentProbe()
-    }
-
     @discardableResult
     func configure(appID: String, ingestKey: String, options: Options) -> Bool {
-        var resolved = options
-        if resolved.environment == nil { resolved.environment = probe().environment() }
         let (wall, mono) = ingress()
-        let config = Config(appID: appID, ingestKey: ingestKey, options: resolved)
+        // The environment is resolved asynchronously in the pipeline: the StoreKit
+        // reading is async, and an explicit environment is always honoured.
+        let resolved = options
+        let shapeValid = Config.shapeValid(appID: appID, ingestKey: ingestKey, options: resolved)
         var shouldInstallDiagnostics = false
-        if config != nil {
+        if shapeValid {
             if diagnosticsState.configure(resolved.diagnostics, launchStart: ProcessStart.date() ?? wall) {
                 shouldInstallDiagnostics = !resolved.optOutPreference
             } else if diagnosticsState.currentOptions != resolved.diagnostics {
                 mailbox.submit(.invalid("E_DIAGNOSTICS_IGNORED"))
             }
         }
-        mailbox.submit(.configure(
-            config, wall: wall, monotonic: mono
-        ))
+        mailbox.submit(.configure(appID: appID, ingestKey: ingestKey, options: resolved, wall: wall, monotonic: mono))
         return shouldInstallDiagnostics
     }
 
@@ -174,6 +169,24 @@ final class Engine: Sendable {
             WireEvent(type: type.wireValue, ts: timestamp, name: name, params: params, value: value, unit: unit),
             explicitTimestamp: ts != nil, wall: wall, monotonic: mono
         ))
+    }
+
+    /// Records an aggregate-only stage→stage edge inside one named flow (#257).
+    /// Never carries a name, sessionSeq, or (in Zero-ID) a cohortHash.
+    func transition(flow: String, from: String, to: String, ts: Int64?, stepIndex: Int?, params: [String: ParamValue]?) {
+        let (wall, mono) = ingress()
+        let timestamp = ts ?? BatchValidator.timestamp(wall) ?? -1
+        if let code = BatchValidator.transitionValidationCode(
+            flow: flow, from: from, to: to, ts: timestamp, stepIndex: stepIndex, params: params
+        ) {
+            mailbox.submit(.invalid(code))
+            return
+        }
+        let event = WireEvent(
+            type: "transition", ts: timestamp, params: params,
+            flow: flow, from: from, to: to, stepIndex: stepIndex
+        )
+        mailbox.submit(.transition(event, explicitTimestamp: ts != nil, wall: wall, monotonic: mono))
     }
 
     /// Records an `info` event (spec §3). The dedup and delivery happen in the pipeline;
@@ -271,10 +284,11 @@ private final class FlushTicket: @unchecked Sendable {
 }
 
 private enum Command: Sendable {
-    case configure(Config?, wall: Date, monotonic: ContinuousClock.Instant)
+    case configure(appID: String, ingestKey: String, options: Options, wall: Date, monotonic: ContinuousClock.Instant)
     case event(WireEvent, explicitTimestamp: Bool, wall: Date, monotonic: ContinuousClock.Instant)
     case diagnostic(WireEvent)
     case info(WireEvent, explicitTimestamp: Bool, wall: Date, monotonic: ContinuousClock.Instant)
+    case transition(WireEvent, explicitTimestamp: Bool, wall: Date, monotonic: ContinuousClock.Instant)
     case invalid(String)
     case flush(FlushTicket, CheckedContinuation<Void, Never>, background: Bool)
     case cancelFlush(FlushTicket)
@@ -291,7 +305,7 @@ private enum Command: Sendable {
 
     var isTracking: Bool {
         switch self {
-        case .event, .diagnostic, .info: true
+        case .event, .diagnostic, .info, .transition: true
         default: false
         }
     }
@@ -494,8 +508,8 @@ private actor Pipeline {
 
     func process(_ command: Command) async {
         switch command {
-        case .configure(let config, let wall, let mono):
-            await configure(config, wall: wall, monotonic: mono)
+        case .configure(let appID, let ingestKey, let options, let wall, let mono):
+            await configure(appID: appID, ingestKey: ingestKey, options: options, wall: wall, monotonic: mono)
         case .event(let event, let explicitTimestamp, let wall, let mono):
             if canTrack(event, explicitTimestamp: explicitTimestamp) {
                 track(event, wall: wall, monotonic: mono)
@@ -507,6 +521,10 @@ private actor Pipeline {
         case .info(let event, let explicitTimestamp, let wall, let mono):
             if canTrack(event, explicitTimestamp: explicitTimestamp) {
                 trackInfo(event, wall: wall, monotonic: mono)
+            }
+        case .transition(let event, let explicitTimestamp, _, _):
+            if canTrack(event, explicitTimestamp: explicitTimestamp) {
+                capture(event)
             }
         case .invalid(let code):
             if config == nil {
@@ -582,11 +600,15 @@ private actor Pipeline {
         }
     }
 
-    private func configure(_ config: Config?, wall: Date, monotonic: ContinuousClock.Instant) async {
+    private func configure(appID: String, ingestKey: String, options: Options, wall: Date, monotonic: ContinuousClock.Instant) async {
         // A configured app instance has a single configuration, including after a
         // terminal ingest response. An invalid initial call may be corrected.
         guard self.config == nil else { return }
-        guard let config else {
+        var resolved = options
+        if resolved.environment == nil {
+            resolved.environment = await probe.environment()
+        }
+        guard let config = Config(appID: appID, ingestKey: ingestKey, options: resolved) else {
             log("Configuration rejected.")
             return
         }

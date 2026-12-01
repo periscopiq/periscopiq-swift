@@ -33,9 +33,10 @@ public enum PeriscopIQ {
     ///   - ingestKey: The write-only ingest key for the app and environment.
     ///   - options: Privacy, delivery, environment, and debug settings.
     ///
-    /// By default, DEBUG builds use capture-only `.debug`. Apple release builds
-    /// use `.testflight` for a sandbox App Store receipt and `.production` otherwise.
-    /// Other release builds default to `.production`.
+    /// By default, DEBUG builds use `.debug`. Other builds read the coarse
+    /// StoreKit App Store environment: `.production` → `.production`,
+    /// `.sandbox` (TestFlight) → `.testflight`, `.xcode` → `.debug`. When the
+    /// environment cannot be read, the SDK reports `.production`.
     ///
     /// Invalid initial configuration leaves the SDK unconfigured and emits
     /// a fixed diagnostic. The first successful configuration is used
@@ -71,6 +72,20 @@ public enum PeriscopIQ {
     /// Records a finite numeric measurement with an optional unit.
     public static func value(_ name: String, _ value: Double, options: ValueOptions? = nil) {
         Engine.shared.track(.value, name, ts: options?.ts, params: options?.params, value: value, unit: options?.unit)
+    }
+
+    /// Records an aggregate-only stage→stage edge inside one named flow.
+    ///
+    /// - `flow`: the flow namespace — 1–48 chars matching `^[a-z][a-z0-9_-]{0,47}$`.
+    /// - `from` / `to`: the stage names — 1–64 chars matching `^[a-z][a-z0-9_.]{0,63}$`.
+    /// - `options`: optional `stepIndex` (1–20) and at most 2 low-cardinality `params`.
+    ///
+    /// A `transition` event is aggregate-only: it never carries a name, a session
+    /// sequence number, or a cohort hash in Zero-ID mode. In Cohort mode the SDK
+    /// carries the derived cohort hash it already derives for other events.
+    /// Malformed input is dropped with a fixed diagnostic, never sent.
+    public static func transition(flow: String, from: String, to: String, options: TransitionOptions? = nil) {
+        Engine.shared.transition(flow: flow, from: from, to: to, ts: options?.ts, stepIndex: options?.stepIndex, params: options?.params)
     }
 
     /// Measures a synchronous operation and records only its fixed duration bucket.
@@ -190,18 +205,36 @@ enum PlatformContext {
             || process.arguments.contains { $0.contains(".xctest") || $0 == "swift-testing" }
     }
 
+    /// The statically-known OS family mapping, used on Apple platforms other than iOS.
+    /// iOS is deliberately absent — its device class depends on the runtime idiom.
+    enum StaticPlatformOS: Sendable {
+        case watchOS, tvOS, visionOS, macOS
+    }
+
+    /// The platform/device class mapping for a static OS family. Returns the
+    /// wire platform value (e.g. `"tvos"` — a first-class value, unlike watchOS
+    /// and visionOS which remain `"other"`) and the coarse device class.
+    static func mapping(for os: StaticPlatformOS) -> (platform: String, device: String) {
+        switch os {
+        case .watchOS: ("other", "watch")
+        case .tvOS: ("tvos", "tv")
+        case .visionOS: ("other", "headset")
+        case .macOS: ("macos", "desktop")
+        }
+    }
+
     static func collect() async -> ContextInfo? {
         #if os(macOS) || os(iOS) || os(watchOS) || os(tvOS) || os(visionOS)
         let platform: String
         let device: String
         #if os(watchOS)
-        (platform, device) = ("other", "watch")
+        (platform, device) = Self.mapping(for: .watchOS)
         #elseif os(tvOS)
-        (platform, device) = ("other", "tv")
+        (platform, device) = Self.mapping(for: .tvOS)
         #elseif os(visionOS)
-        (platform, device) = ("other", "headset")
+        (platform, device) = Self.mapping(for: .visionOS)
         #elseif os(macOS)
-        (platform, device) = ("macos", "desktop")
+        (platform, device) = Self.mapping(for: .macOS)
         #else
         platform = "ios"
         guard let idiom = await appleDeviceClass() else { return nil }

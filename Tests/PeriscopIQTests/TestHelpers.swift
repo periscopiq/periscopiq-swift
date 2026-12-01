@@ -198,7 +198,7 @@ final class TestProbe: EnvironmentProbe, @unchecked Sendable {
         self.preview = isPreview
     }
 
-    func environment() -> Environment { tag }
+    func environment() async -> Environment { tag }
     func testHarness() -> Bool { harness }
     func isPreview() -> Bool { preview }
 }

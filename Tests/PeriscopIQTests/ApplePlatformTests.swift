@@ -14,6 +14,20 @@ import Testing
 @Suite(.timeLimit(.minutes(1)))
 struct ApplePlatformTests {
 
+    /// The first-class platform mapping for the static OS families (#253):
+    /// tvOS emits the `"tvos"` platform value with the `"tv"` device class —
+    /// not `"other"` — while watchOS and visionOS remain `"other"`.
+    @Test func staticPlatformMappingsAreFirstClass() {
+        #expect(PlatformContext.mapping(for: .tvOS).platform == "tvos")
+        #expect(PlatformContext.mapping(for: .tvOS).device == "tv")
+        #expect(PlatformContext.mapping(for: .macOS).platform == "macos")
+        #expect(PlatformContext.mapping(for: .watchOS).platform == "other")
+        #expect(PlatformContext.mapping(for: .watchOS).device == "watch")
+        #expect(PlatformContext.mapping(for: .visionOS).platform == "other")
+        #expect(PlatformContext.mapping(for: .visionOS).device == "headset")
+    }
+
+
     #if canImport(Security)
     /// Deletes the legacy seed item (no-op when absent). Safe and side-effect-free —
     /// exercises the real Keychain call, not a seam.

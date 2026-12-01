@@ -29,6 +29,11 @@ struct WireEvent: Encodable, Sendable {
     var features: [String]? = nil
     var domain: String? = nil
     var code: String? = nil
+    // Transition event — aggregate stage→stage edge inside one named flow.
+    var flow: String? = nil
+    var from: String? = nil
+    var to: String? = nil
+    var stepIndex: Int? = nil
     /// `info` event — boolean or short enum token payload (spec §3.1).
     var infoValue: InfoValue? = nil
     // Wire extension points for server-approved Cohort mode (#117).
@@ -41,7 +46,7 @@ struct WireEvent: Encodable, Sendable {
 /// synthesized behavior (nil optionals omitted).
 extension WireEvent {
     enum CodingKeys: String, CodingKey {
-        case type, ts, name, params, value, unit, durationBucket, viewsBucket, features, domain, code, cohortHash, sessionSeq
+        case type, ts, name, params, value, unit, durationBucket, viewsBucket, features, domain, code, cohortHash, sessionSeq, flow, from, to, stepIndex
     }
 
     func encode(to encoder: any Encoder) throws {
@@ -61,6 +66,10 @@ extension WireEvent {
         try container.encodeIfPresent(features, forKey: .features)
         try container.encodeIfPresent(domain, forKey: .domain)
         try container.encodeIfPresent(code, forKey: .code)
+        try container.encodeIfPresent(flow, forKey: .flow)
+        try container.encodeIfPresent(from, forKey: .from)
+        try container.encodeIfPresent(to, forKey: .to)
+        try container.encodeIfPresent(stepIndex, forKey: .stepIndex)
         try container.encodeIfPresent(cohortHash, forKey: .cohortHash)
         try container.encodeIfPresent(sessionSeq, forKey: .sessionSeq)
     }

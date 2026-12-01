@@ -71,6 +71,34 @@ struct WireTests {
     /// An inline variant of the shared fixture set: `"params": []` is a record-level
     /// problem, so the server rejects it with `E_PARAM_KEY` — the same code and path
     /// shape as the shared params fixtures.
+    /// `platform: "tvos"` (first-class since #253) validates alongside the rest of the context.
+    @Test func tvosPlatformContextValidates() {
+        let raw = """
+        {
+          "v": 1,
+          "appId": "app_test000000000000000000000000",
+          "env": "production",
+          "sdk": {"name": "@periscopiq/swift", "version": "0.1.0"},
+          "privacyMode": "zero_id",
+          "context": {
+            "platform": "tvos",
+            "osMajor": 14,
+            "deviceClass": "tv",
+            "appVersion": "1.2.3",
+            "locale": "en-US"
+          },
+          "events": [
+            {
+              "type": "view",
+              "name": "checkout",
+              "ts": 1764145200
+            }
+          ]
+        }
+        """
+        #expect(BatchValidator.validateBatch(rawJSON: raw).isEmpty)
+    }
+
     @Test func paramsArrayIsRejectedWithTheServerReasonCodeAndPath() {
         let raw = """
         {

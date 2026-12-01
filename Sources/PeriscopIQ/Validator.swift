@@ -70,6 +70,21 @@ enum BatchValidator {
     static let versionBucketRegex = try! NSRegularExpression(
         pattern: #"^[0-9]+\.[0-9]+$"#, options: []
     )
+    /// Flow namespace grammar: lowercase letter then up to 47 chars of `[a-z0-9_-]` (1–48 chars).
+    static let flowNameRegex = try! NSRegularExpression(
+        pattern: #"^[a-z][a-z0-9_-]{0,47}$"#, options: []
+    )
+    /// Transition stage-name grammar — identical to the event-name grammar (1–64 chars).
+    static let transitionStageRegex = nameRegex
+    /// Transition param-key grammar: letter then up to 31 chars of `[A-Za-z0-9_.-]` (1–32 chars).
+    static let transitionParamKeyRegex = try! NSRegularExpression(
+        pattern: #"^[A-Za-z][A-Za-z0-9_.-]{0,31}$"#, options: []
+    )
+
+    /// Maximum params on a transition event — only low-cardinality segmentation keys.
+    static let maxTransitionParams = 2
+    /// Maximum step index on a transition event (1..20).
+    static let maxTransitionStepIndex = 20
 
     /// Reserved `app.*` namespace prefix.
     static let appNamespacePrefix = "app."
@@ -101,11 +116,11 @@ enum BatchValidator {
     /// Fields whose key looks like a session identifier — never accepted, in any mode.
     static let sessionIDFieldKeys: Set<String> = ["sessionid", "session_id", "sid", "session_identifier"]
 
-    static let platformValues: Set<String> = ["ios", "android", "web", "macos", "windows", "linux", "other"]
+    static let platformValues: Set<String> = ["ios", "android", "web", "macos", "windows", "linux", "tvos", "other"]
     static let deviceClassValues: Set<String> = ["phone", "tablet", "desktop", "tv", "watch", "headset"]
     static let envValues: Set<String> = ["production", "testflight", "debug"]
     static let privacyModeValues: Set<String> = ["zero_id", "cohort"]
-    static let eventTypeValues: Set<String> = ["view", "feature", "event", "value", "error", "session", "info"]
+    static let eventTypeValues: Set<String> = ["view", "feature", "event", "value", "error", "session", "info", "transition"]
     static let durationHistogramBuckets: Set<String> = [
         "lt_1ms", "1_2ms", "2_4ms", "4_8ms", "8_16ms", "16_32ms",
         "32_64ms", "64_128ms", "128_256ms", "256_512ms", "512_1024ms",
@@ -345,6 +360,10 @@ enum BatchValidator {
             validateErrorEvent(obj, path: path, errors: &errors)
             return
         }
+        if eventType == "transition" {
+            validateTransitionEvent(obj, path: path, errors: &errors)
+            return
+        }
 
         var allowed: Set<String> = ["type", "name", "ts", "params", "cohortHash", "sessionSeq"]
         if eventType == "value" { allowed.formUnion(["value", "unit", "durationBucket"]) }
@@ -425,6 +444,121 @@ enum BatchValidator {
                 break
             default:
                 errors.append(BatchIssue(code: "E_COHORT_FIELD_FORMAT", path: "\(path).sessionSeq"))
+            }
+        }
+    }
+
+    /// Transition events (#257): aggregate-only stage→stage edges. No `name`, no
+    /// `sessionSeq`, no timestamps below minute grain in Zero-ID mode; `cohortHash`
+    /// only in Cohort mode.
+    private static func validateTransitionEvent(_ obj: [String: JSONValue], path: String, errors: inout [BatchIssue]) {
+        if obj["sessionSeq"] != nil || obj["session_seq"] != nil {
+            errors.append(BatchIssue(code: "E_SESSION_SEQ", path: path))
+        }
+        let allowed: Set<String> = ["type", "ts", "flow", "from", "to", "stepIndex", "params", "cohortHash", "sessionSeq", "session_seq"]
+        if !Set(obj.keys).isSubset(of: allowed) {
+            errors.append(BatchIssue(code: "E_UNKNOWN_FIELD", path: path))
+        }
+
+        // ts — required, integer >= 0
+        switch jsonInt(obj["ts"]) {
+        case .some(let n) where n >= 0:
+            break
+        default:
+            errors.append(BatchIssue(code: "E_TS_PRECISION", path: "\(path).ts"))
+        }
+
+        // flow — required, bounded flow grammar, no identifier patterns
+        switch obj["flow"] {
+        case .string(let s) where !matches(flowNameRegex, s):
+            errors.append(BatchIssue(code: "E_FLOW_GRAMMAR", path: "\(path).flow"))
+        case .string(let s) where IdentifierHeuristics.looksIdentifierLike(s):
+            errors.append(BatchIssue(code: "E_PII_REJECTED", path: "\(path).flow"))
+        case .string:
+            break
+        default:
+            errors.append(BatchIssue(code: "E_FLOW_GRAMMAR", path: "\(path).flow"))
+        }
+
+        // from / to — required, bounded stage grammar, no identifier patterns
+        for key in ["from", "to"] {
+            switch obj[key] {
+            case .string(let s) where !matches(transitionStageRegex, s):
+                errors.append(BatchIssue(code: "E_FLOW_GRAMMAR", path: "\(path).\(key)"))
+            case .string(let s) where IdentifierHeuristics.looksIdentifierLike(s):
+                errors.append(BatchIssue(code: "E_PII_REJECTED", path: "\(path).\(key)"))
+            case .string:
+                break
+            default:
+                errors.append(BatchIssue(code: "E_FLOW_GRAMMAR", path: "\(path).\(key)"))
+            }
+        }
+
+        // stepIndex — optional, integer 1..20
+        if let stepIndex = obj["stepIndex"] {
+            switch jsonInt(stepIndex) {
+            case .some(let n) where (1...Int64(maxTransitionStepIndex)).contains(n):
+                break
+            default:
+                errors.append(BatchIssue(code: "E_STEP_INDEX", path: "\(path).stepIndex"))
+            }
+        }
+
+        // params — at most 2 low-cardinality segmentation keys
+        if let params = obj["params"] {
+            validateTransitionParams(params, path: path, errors: &errors)
+        }
+
+        // cohortHash — optional, 64 lowercase hex
+        if let cohortHash = obj["cohortHash"] {
+            switch cohortHash {
+            case .string(let s) where matches(cohortHashRegex, s):
+                break
+            default:
+                errors.append(BatchIssue(code: "E_COHORT_FIELD_FORMAT", path: "\(path).cohortHash"))
+            }
+        }
+    }
+
+    private static func validateTransitionParams(_ value: JSONValue, path: String, errors: inout [BatchIssue]) {
+        guard case let .object(params) = value else {
+            errors.append(BatchIssue(code: "E_PARAM_KEY", path: "\(path).params"))
+            return
+        }
+        if params.count > maxTransitionParams {
+            errors.append(BatchIssue(code: "E_TOO_MANY_PARAMS", path: "\(path).params"))
+            return
+        }
+        for (key, value) in params {
+            if key.isEmpty || key.utf16.count > 32
+                || key != key.trimmingCharacters(in: jsWhitespace)
+                || !matches(transitionParamKeyRegex, key) {
+                errors.append(BatchIssue(code: "E_PARAM_KEY", path: "\(path).params"))
+                continue
+            }
+            if IdentifierHeuristics.looksIdentifierLike(key) {
+                errors.append(BatchIssue(code: "E_PII_REJECTED", path: "\(path).params"))
+                continue
+            }
+            switch value {
+            case .string(let s):
+                if s.utf16.count > 100 {
+                    errors.append(BatchIssue(code: "E_PARAM_VALUE", path: "\(path).params"))
+                } else if IdentifierHeuristics.looksIdentifierLike(s) {
+                    errors.append(BatchIssue(code: "E_PII_REJECTED", path: "\(path).params"))
+                }
+            case .number(let d):
+                if !satisfiesNumberPolicy(d) {
+                    errors.append(BatchIssue(code: "E_PARAM_VALUE", path: "\(path).params"))
+                }
+            case .integer(let n):
+                if !(n > -16_777_216 && n < 16_777_216) {
+                    errors.append(BatchIssue(code: "E_PARAM_VALUE", path: "\(path).params"))
+                }
+            case .bool:
+                break
+            default:
+                errors.append(BatchIssue(code: "E_PARAM_VALUE", path: "\(path).params"))
             }
         }
     }
@@ -717,6 +851,41 @@ extension BatchValidator {
                 switch value {
                 case .string(let s):
                     if s.utf16.count > 100 { return "E_PARAM_VALUE" }
+                case .number(let d):
+                    if !satisfiesNumberPolicy(d) { return "E_PARAM_VALUE" }
+                case .boolean:
+                    break
+                }
+            }
+        }
+        return nil
+    }
+
+    /// Validates a single, already-constructed `transition` event before it is buffered (#257).
+    /// Returns the stable error code of the first failure, or `nil`.
+    static func transitionValidationCode(
+        flow: String, from: String, to: String, ts: Int64,
+        stepIndex: Int?, params: [String: ParamValue]?
+    ) -> String? {
+        guard matches(flowNameRegex, flow) else { return "E_FLOW_GRAMMAR" }
+        guard matches(transitionStageRegex, from), matches(transitionStageRegex, to) else { return "E_FLOW_GRAMMAR" }
+        guard (0...maxSafeInteger).contains(ts) else { return "E_TS_PRECISION" }
+        if let stepIndex, !(1...maxTransitionStepIndex).contains(stepIndex) { return "E_STEP_INDEX" }
+        if IdentifierHeuristics.looksIdentifierLike(flow) { return "E_PII_REJECTED" }
+        if IdentifierHeuristics.looksIdentifierLike(from) || IdentifierHeuristics.looksIdentifierLike(to) { return "E_PII_REJECTED" }
+        if let params {
+            if params.count > maxTransitionParams { return "E_TOO_MANY_PARAMS" }
+            for (key, value) in params {
+                if key.isEmpty || key.utf16.count > 32
+                    || key != key.trimmingCharacters(in: jsWhitespace)
+                    || !matches(transitionParamKeyRegex, key) {
+                    return "E_PARAM_KEY"
+                }
+                if IdentifierHeuristics.looksIdentifierLike(key) { return "E_PII_REJECTED" }
+                switch value {
+                case .string(let s):
+                    if s.utf16.count > 100 { return "E_PARAM_VALUE" }
+                    if IdentifierHeuristics.looksIdentifierLike(s) { return "E_PII_REJECTED" }
                 case .number(let d):
                     if !satisfiesNumberPolicy(d) { return "E_PARAM_VALUE" }
                 case .boolean:

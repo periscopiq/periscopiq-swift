@@ -1,7 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.1.0
 
+- **Reserved `app.*` stage names in `transition`:** `from` and `to` stage names starting with `app.` are now rejected with a validation diagnostic.
 - **StoreKit 2 environment detection (#255):** TestFlight detection now uses StoreKit 2 `AppTransaction.shared` (`AppStore.Environment`) on iOS 16+/tvOS 16+/macOS 13+ — `.production` → `.production`, `.sandbox` → `.testflight`, `.xcode` → `.debug` — read from the cached/verified result only (never a restore or Apple ID prompt), replacing the deprecated `Bundle.main.appStoreReceiptURL` inspection. Explicit `Options.environment` remains authoritative; DEBUG builds keep `.debug`; unreadable environments fall back to `.production`.
 - **`transition(flow:from:to:options:)` (#257):** a new aggregate-only `transition` event records a stage→stage edge inside one named flow (`flow` 1–48 chars, `from`/`to` 1–64 chars matching the stage-name grammar, optional `stepIndex` 1–20, at most 2 low-cardinality params). Never carries a name, a session sequence number, or a cohort hash in Zero-ID mode; Cohort mode carries the derived cohort hash. Identifier heuristics run on `flow`, `from`, `to`, and `params`; malformed input is dropped with a fixed diagnostic.
 - **First-class `tvos` platform (#253):** tvOS now emits `platform: "tvos"` (device class `"tv"`) instead of `"other"`, and `"tvos"` is accepted in the SDK's platform validator. watchOS and visionOS remain `"other"`.

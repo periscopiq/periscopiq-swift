@@ -369,11 +369,12 @@ ingest with `E_RESERVED_NAME` (per-event-splittable). Extra or invalid params on
 documented event are rejected the same way. The events are themselves Zero-ID-safe: no
 identifiers, no raw semver, no per-event detail — the params are coarse tokens only.
 
-**Zero-ID mode.** Zero-ID SDKs only send `app.launch` and `app.foreground`. They have no
-durable storage (§2.1, #116) and so cannot detect install or version state — a Zero-ID SDK MUST
-NOT send `app.firstLaunchOfVersion` or `app.update`. The server accepts any of the four in
-both modes: the wire schema is a closed, mode-agnostic format, and a Zero-ID SDK that sends
-the version-related events is caught at the SDK contract, not the wire gate.
+**Zero-ID mode.** Zero-ID SDKs have no durable storage (§2.1, #116) and never emit
+`app.firstLaunchOfVersion` or `app.update` on their own. They only emit those events when the
+host app explicitly opts in and supplies a read-only `VersionStore` (reusing host-owned version
+state with zero SDK storage and zero wire identifiers; the host is responsible for any
+ePrivacy/storage disclosure of its own state). The server accepts any of the four in both modes:
+the wire schema is a closed, mode-agnostic format.
 
 **Server side.** No mode-based rejection of the version-related events at ingest. All four
 events flow through the normal event path (scrubber → debug allowance → cohort re-hash in

@@ -116,16 +116,43 @@ struct LifecycleTests {
         #expect(store.lastSeenVersion() == "1.2.1")
     }
 
-    @Test func versionEventsNeverEmitInZeroIDEvenWithAHostStore() async throws {
-        let store = MemoryVersionStore("1.2.1")
+    @Test func versionEventsNeverEmitInZeroIDWithoutAHostStore() async throws {
+        var options = Options()
+        options.versionStore = nil
+        let flags = AutomaticEvents(launch: false, foreground: false, firstLaunchOfVersion: true, update: true)
+        let test = TestEngine(options: options, automaticEvents: flags)
+        await test.engine.flush()
+        let tracked = try events(in: await test.transport.requests)
+        #expect(tracked.isEmpty)
+    }
+
+    @Test func versionEventsEmitInZeroIDWithFreshHostStore() async throws {
+        let store = MemoryVersionStore(nil)
         var options = Options()
         options.versionStore = store
         let flags = AutomaticEvents(launch: false, foreground: false, firstLaunchOfVersion: true, update: true)
         let test = TestEngine(options: options, automaticEvents: flags)
         await test.engine.flush()
         let tracked = try events(in: await test.transport.requests)
-        #expect(tracked.isEmpty)
-        #expect(store.lastSeenVersion() == "1.2.1")
+        #expect(tracked.map { $0["name"] } == [.string("app.firstLaunchOfVersion")])
+        #expect(tracked.allSatisfy { $0["cohortHash"] == nil && $0["sessionSeq"] == nil })
+        #expect(store.lastSeenVersion() == nil)
+    }
+
+    @Test func versionEventsEmitInZeroIDWithPriorHostVersion() async throws {
+        let store = MemoryVersionStore("1.0.0")
+        var options = Options()
+        options.versionStore = store
+        let flags = AutomaticEvents(launch: false, foreground: false, firstLaunchOfVersion: true, update: true)
+        let test = TestEngine(options: options, automaticEvents: flags)
+        await test.engine.flush()
+        let requests = await test.transport.requests
+        let tracked = try events(in: requests)
+        #expect(tracked.map { $0["name"] } == [.string("app.firstLaunchOfVersion"), .string("app.update")])
+        #expect(tracked.last?["params"] == .object(["fromVersion": .string("1.0")]))
+        #expect(tracked.allSatisfy { $0["cohortHash"] == nil && $0["sessionSeq"] == nil })
+        #expect(requests.allSatisfy { BatchValidator.validateBatch(rawJSON: $0.utf8String).isEmpty })
+        #expect(store.lastSeenVersion() == "1.0.0")
     }
 
     @Test func cohortVersionEventsEmitAtLaunchWithoutAnyConsentGate() async throws {

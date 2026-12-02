@@ -732,11 +732,12 @@ private actor Pipeline {
     // MARK: - Automatic lifecycle events
 
     private func checkLaunchVersion(ts: Date) {
-        // Version history is read-only host-owned input, consulted in Cohort
-        // mode only. Zero-ID never emits these events, even with a host store.
+        // Version history is read-only host-owned input, consulted in both
+        // Cohort and Zero-ID modes when the host supplies a VersionStore and
+        // enables either version event. Zero-ID without a host store never
+        // emits these events and never touches any storage seam.
         guard let config, let version = context?.appVersion, !checkedLaunchVersion, !optedOut, !stopped,
               config.options.automaticEvents.firstLaunchOfVersion || config.options.automaticEvents.update,
-              configuredForCohort,
               let store = config.options.versionStore
         else { return }
 

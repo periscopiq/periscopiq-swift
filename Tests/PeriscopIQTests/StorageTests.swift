@@ -63,6 +63,74 @@ struct StorageTests {
         }
     }
 
+    @Test func zeroIdWithFreshHostVersionStoreTouchesNoSeamsAndSendsNoIdentifiers() async throws {
+        let recorder = RecordingSeam()
+        let stub = StubCohortIdentifierSource(raw: "test-identifier")
+        let seams = PersistenceSeams(defaults: recorder, legacySeedCleanup: recorder, files: recorder)
+        let store = MemoryVersionStore(nil)
+        var options = Options()
+        options.privacyMode = .zeroId
+        options.debugLogging = false
+        options.versionStore = store
+        let test = TestEngine(
+            options: options,
+            seams: seams,
+            identifierSource: stub,
+            automaticEvents: AutomaticEvents(launch: false, foreground: false, firstLaunchOfVersion: true, update: false)
+        )
+
+        await test.engine.flush()
+
+        #expect(recorder.allCalls.isEmpty)
+        #expect(stub.calls == 0)
+        #expect(store.lastSeenVersion() == nil)
+        let requests = await test.transport.requests
+        #expect(requests.count == 1)
+        let bodies = requests.compactMap { try? JSONDecoder().decode([String: JSONValue].self, from: $0.body) }
+        let eventTypes = bodies.flatMap { $0["events"].flatMap { asArray(of: $0) } ?? [] }
+        let names = eventTypes.compactMap { asObject(of: $0)?["name"] }
+        #expect(names == [.string("app.firstLaunchOfVersion")])
+        for event in eventTypes {
+            guard let fields = asObject(of: event) else { continue }
+            #expect(fields["cohortHash"] == nil)
+            #expect(fields["sessionSeq"] == nil)
+        }
+    }
+
+    @Test func zeroIdWithPriorHostVersionStoreTouchesNoSeamsAndSendsNoIdentifiers() async throws {
+        let recorder = RecordingSeam()
+        let stub = StubCohortIdentifierSource(raw: "test-identifier")
+        let seams = PersistenceSeams(defaults: recorder, legacySeedCleanup: recorder, files: recorder)
+        let store = MemoryVersionStore("1.0.0")
+        var options = Options()
+        options.privacyMode = .zeroId
+        options.debugLogging = false
+        options.versionStore = store
+        let test = TestEngine(
+            options: options,
+            seams: seams,
+            identifierSource: stub,
+            automaticEvents: AutomaticEvents(launch: false, foreground: false, firstLaunchOfVersion: true, update: true)
+        )
+
+        await test.engine.flush()
+
+        #expect(recorder.allCalls.isEmpty)
+        #expect(stub.calls == 0)
+        #expect(store.lastSeenVersion() == "1.0.0")
+        let requests = await test.transport.requests
+        #expect(requests.count == 1)
+        let bodies = requests.compactMap { try? JSONDecoder().decode([String: JSONValue].self, from: $0.body) }
+        let eventTypes = bodies.flatMap { $0["events"].flatMap { asArray(of: $0) } ?? [] }
+        let objects = eventTypes.compactMap { asObject(of: $0) }
+        #expect(objects.map { $0["name"] } == [.string("app.firstLaunchOfVersion"), .string("app.update")])
+        #expect(objects.last?["params"] == .object(["fromVersion": .string("1.0")]))
+        for fields in objects {
+            #expect(fields["cohortHash"] == nil)
+            #expect(fields["sessionSeq"] == nil)
+        }
+    }
+
     @Test func cohortLifecycleUsesOnlyTheOneTimeLegacyCleanup() async {
         let (test, recorder, stub) = makeLifecycle(mode: .cohort)
         test.engine.foreground()

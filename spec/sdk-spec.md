@@ -255,14 +255,17 @@ is rejected with `E_RESERVED_NAME`):
 | First launch of a version | `app.firstLaunchOfVersion` | none                                                                 | the first launch of the current app version                  | off†    |
 | App update                | `app.update`               | `fromVersion`: coarse `"major.minor"` bucket (e.g. `2.3`) (required) | each launch whose version differs from the last-seen version | off†    |
 
-† The two version-related events require Cohort mode or the host app's own version store —
-Zero-ID SDKs have neither (no durable storage, docs/privacy/spec.md §2.1 / #116) and MUST NOT send them.
+† Zero-ID SDKs perform zero durable storage (docs/privacy/spec.md §2.1 / #116) and never emit
+`app.firstLaunchOfVersion` or `app.update` on their own. They only emit them when the host app
+explicitly opts in and supplies a read-only `VersionStore` (reusing host-owned version state;
+zero SDK storage, zero wire identifiers, host is responsible for any ePrivacy/storage disclosure
+of its own state).
 
 Each event is **individually disableable** through `configure` — the `automaticEvents` option,
 a partial map of the four event keys (`launch`, `foreground`, `firstLaunchOfVersion`,
 `update`; omitted keys default as documented in the table). An event that is disabled — or that
-is disabled by the mode it cannot detect (Zero-ID for the version-related events) — is simply
-never emitted; it is never re-emitted, rewritten or sent as anything else.
+the SDK cannot detect (Zero-ID without a host `VersionStore` for the version-related events) —
+is simply never emitted; it is never re-emitted, rewritten or sent as anything else.
 
 `app.launch`'s `launch` param is the SDK's own launch-state judgment (cold = process
 cold-start, warm = resumed from a previous process) — the wire schema carries no other

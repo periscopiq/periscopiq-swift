@@ -64,6 +64,8 @@ struct TransitionTests {
         let cases: [(label: String, call: () -> Void, code: String)] = [
             ("flow too long", { test.engine.transition(flow: "a" + String(repeating: "b", count: 48), from: "a", to: "b", ts: nil, stepIndex: nil, params: nil) }, "E_FLOW_GRAMMAR"),
             ("flow grammar", { test.engine.transition(flow: "GamePlay", from: "a", to: "b", ts: nil, stepIndex: nil, params: nil) }, "E_FLOW_GRAMMAR"),
+            ("from reserved-name", { test.engine.transition(flow: "ok", from: "app.launch", to: "b", ts: nil, stepIndex: nil, params: nil) }, "E_RESERVED_NAME"),
+            ("to reserved-name", { test.engine.transition(flow: "ok", from: "a", to: "app.launch", ts: nil, stepIndex: nil, params: nil) }, "E_RESERVED_NAME"),
             ("from grammar", { test.engine.transition(flow: "ok", from: "Bad Stage", to: "b", ts: nil, stepIndex: nil, params: nil) }, "E_FLOW_GRAMMAR"),
             ("to grammar", { test.engine.transition(flow: "ok", from: "a", to: "Bad Stage", ts: nil, stepIndex: nil, params: nil) }, "E_FLOW_GRAMMAR"),
             ("flow identifier-like", { test.engine.transition(flow: "flow123456789", from: "a", to: "b", ts: nil, stepIndex: nil, params: nil) }, "E_PII_REJECTED"),

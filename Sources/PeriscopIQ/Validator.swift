@@ -867,6 +867,10 @@ extension BatchValidator {
         flow: String, from: String, to: String, ts: Int64,
         stepIndex: Int?, params: [String: ParamValue]?
     ) -> String? {
+        // `app.*` is reserved for the four documented lifecycle events (#177): keep the same
+        // rejection on transition stage names. (The flow regex cannot contain a dot, so the
+        // reserved prefix can never match a flow name.)
+        if from.hasPrefix(appNamespacePrefix) || to.hasPrefix(appNamespacePrefix) { return "E_RESERVED_NAME" }
         guard matches(flowNameRegex, flow) else { return "E_FLOW_GRAMMAR" }
         guard matches(transitionStageRegex, from), matches(transitionStageRegex, to) else { return "E_FLOW_GRAMMAR" }
         guard (0...maxSafeInteger).contains(ts) else { return "E_TS_PRECISION" }

@@ -99,9 +99,12 @@ extension InfoValue: Encodable {
 /// Read-only host-owned input for the app's last seen version (for example, `"2.3.1"`).
 ///
 /// The SDK never writes through the store — the host owns persistence. Version
-/// events (`app.firstLaunchOfVersion` and `app.update`) are emitted in Cohort
-/// mode only, and only from this read-only input. The SDK compares the full local
-/// versions and sends only the previous `major.minor` bucket as the update parameter.
+/// events (`app.firstLaunchOfVersion` and `app.update`) are emitted in both
+/// Cohort and Zero-ID modes when the host explicitly opts in via
+/// ``AutomaticEvents`` and supplies a `VersionStore`. The SDK itself never
+/// persists anything and sends no identifiers in Zero-ID mode; it compares the
+/// full local versions and sends only the previous `major.minor` bucket as the
+/// update parameter.
 public protocol VersionStore: Sendable {
     /// Returns the last seen semantic version, or `nil` for a fresh store.
     func lastSeenVersion() -> String?
@@ -168,8 +171,10 @@ public struct Options: Sendable {
     /// The kill switch for collection (see ``PreConsentCollection``). Default is
     /// `.anonymous` — normal sending in both modes.
     public var preConsentCollection: PreConsentCollection = .anonymous
-    /// Host-owned store for the last seen app version. Only consulted in Cohort
-    /// mode; the SDK never writes through it. See ``VersionStore``.
+    /// Host-owned read-only store for the last seen app version. Consulted in
+    /// both Cohort and Zero-ID modes when `firstLaunchOfVersion` or `update` is
+    /// enabled; the SDK never writes through it and sends no identifiers in
+    /// Zero-ID mode. See ``VersionStore``.
     public var versionStore: (any VersionStore)? = nil
     /// Durable opt-out preference, loaded by the host before configuration
     /// (e.g. from the app's own preferences). Applied before any event or send.

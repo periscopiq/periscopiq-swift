@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.1
+
+- **Host-owned `VersionStore` in Zero-ID mode:** `app.firstLaunchOfVersion` and `app.update` now work in Zero-ID mode when the host app explicitly opts in via `options.automaticEvents` and supplies a read-only `VersionStore`. Zero-ID without a host `VersionStore` still never emits either event, never touches any persistence seam, and never sends `cohortHash` or `sessionSeq`.
+
 ## 0.1.0
 
 - **Reserved `app.*` stage names in `transition`:** `from` and `to` stage names starting with `app.` are now rejected with a validation diagnostic.

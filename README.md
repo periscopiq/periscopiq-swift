@@ -102,7 +102,7 @@ PeriscopIQ.transition(flow: "gameplay", from: "lobby", to: "game_started", optio
 
 Set the corresponding flag in `options.automaticEvents` to enable or disable an event. The `app.*` namespace is reserved for the SDK. On Apple platforms the SDK uses app lifecycle notifications, with an active-state check for apps that configure after activation. On macOS, hide and occlusion transitions — not focus loss — form the lifecycle boundaries, and the active-state check reads the visibility state. A new process starts cold when the SDK has no prior lifecycle observation.
 
-Version events are emitted in Cohort mode only. In Cohort, the SDK takes version history only from a host-owned read-only `VersionStore` (the host owns persistence; the SDK never writes it). Zero-ID never emits `app.firstLaunchOfVersion` or `app.update`, even when a host store is supplied. Only the coarse previous version leaves the store as an event parameter. The host is responsible for updating the store across launches.
+Version events (`app.firstLaunchOfVersion` and `app.update`) work in both Cohort and Zero-ID modes when the host app explicitly opts in via `options.automaticEvents` and supplies a read-only `VersionStore` (the host owns persistence; the SDK never writes it). Zero-ID SDKs perform zero durable storage and emit no wire identifiers; without a host-supplied `VersionStore`, Zero-ID never emits `app.firstLaunchOfVersion` or `app.update`. Only the coarse previous `major.minor` version leaves the store as an event parameter. The host is responsible for updating the store across launches and for any ePrivacy/storage disclosure of its own state.
 
 ## Diagnostics
 

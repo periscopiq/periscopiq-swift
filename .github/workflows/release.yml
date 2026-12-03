@@ -1,0 +1,100 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Verify tag matches VERSION
+        run: |
+          set -euo pipefail
+          EXPECTED="v$(tr -d '[:space:]' < VERSION)"
+          if [[ "${GITHUB_REF_NAME}" != "${EXPECTED}" ]]; then
+            echo "Tag '${GITHUB_REF_NAME}' does not match VERSION '${EXPECTED}'" >&2
+            exit 1
+          fi
+
+      - name: Install Swift 6.4.3
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get -y install binutils-gold libcurl4-openssl-dev
+          curl -fsSL -O "https://download.swift.org/swiftly/linux/swiftly-$(uname -m).tar.gz"
+          tar zxf "swiftly-$(uname -m).tar.gz"
+          ./swiftly init --assume-yes --quiet-shell-followup --skip-install
+          . "${SWIFTLY_HOME_DIR:-$HOME/.local/share/swiftly}/env.sh"
+          hash -r
+          swiftly install 6.4.3 --use --assume-yes
+
+      - name: Check for external dependencies
+        run: |
+          source ~/.local/share/swiftly/env.sh
+          scripts/check-no-deps.sh
+
+      - name: Zero-ID API check
+        run: |
+          source ~/.local/share/swiftly/env.sh
+          scripts/check-zero-id-apis.sh
+
+      - name: Public API compatibility
+        run: |
+          source ~/.local/share/swiftly/env.sh
+          scripts/check-api-diff.sh
+
+      - name: Conformance fixture check
+        run: scripts/check-conformance-fixtures.sh
+
+      - name: Quickstart snippet check
+        run: scripts/check-quickstart-snippets.sh
+
+      - name: Test
+        run: |
+          source ~/.local/share/swiftly/env.sh
+          swift test --parallel
+
+      - name: Build deterministic source archive and checksums
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          ARCHIVE="periscopiq-swift-${GITHUB_REF_NAME}.tar.gz"
+          git -c tar.umask=0022 archive --format=tar --prefix="periscopiq-swift-${GITHUB_REF_NAME}/" HEAD | gzip -n > "dist/${ARCHIVE}"
+          (cd dist && sha256sum "${ARCHIVE}" > SHA256SUMS.txt)
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/periscopiq-swift-${{ github.ref_name }}.tar.gz
+            dist/SHA256SUMS.txt
+
+      - name: Upload release artifacts
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          ARCHIVE="dist/periscopiq-swift-${GITHUB_REF_NAME}.tar.gz"
+          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+            gh release upload "${GITHUB_REF_NAME}" "${ARCHIVE}" dist/SHA256SUMS.txt --clobber
+          else
+            gh release create "${GITHUB_REF_NAME}" "${ARCHIVE}" dist/SHA256SUMS.txt \
+              --title "${GITHUB_REF_NAME}" \
+              --generate-notes \
+              --verify-tag
+          fi

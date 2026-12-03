@@ -174,13 +174,12 @@ Run `scripts/check-no-deps.sh`, `scripts/check-zero-id-apis.sh`, `swift build`, 
 
 ## CI
 
-GitHub Actions is Linux-only, on a private self-hosted runner
-(`[self-hosted, Linux, ARM64, periscopiq-swift]`) with Swift 6.4 installed via
-swiftly. The workflow triggers on `push` (all branches) and `workflow_dispatch`
-only — never `pull_request`. A `pull_request` run takes its workflow from the
-PR merge ref, so a fork PR could alter the workflow and schedule the job on a
-persistent runner. PR heads are covered through the branch push's status. See
-[CONTRIBUTING.md](CONTRIBUTING.md).
+GitHub Actions runs on `ubuntu-latest` with Swift 6.4.3 installed via swiftly.
+The CI workflow triggers on `push` (all branches) and `workflow_dispatch`;
+PR heads are covered through the branch push's status. Tagged releases (`v*`)
+run the verifiable release workflow, which verifies `VERSION`, runs all checks
+and tests, publishes a deterministic source archive and `SHA256SUMS.txt`, and
+generates SLSA build provenance. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 

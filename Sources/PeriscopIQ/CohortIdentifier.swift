@@ -15,9 +15,9 @@ import WatchKit
 /// identifier never leaves the device; only its SHA-256 hash (with the
 /// app-supplied `clientSalt`) is ever sent.
 internal protocol CohortIdentifierSource: Sendable {
-    /// The raw identifier, or the documented fallback when the platform
+    /// The raw identifier, or nil when the platform
     /// identifier is unavailable (e.g. IDFV before the first unlock).
-    func identifier(appID: String, appVersion: String?) -> String
+    func identifier(appID: String, appVersion: String?) -> String?
 }
 
 /// The one-time legacy cleanup hook: deletes any legacy PeriscopIQ Keychain
@@ -27,18 +27,6 @@ internal protocol LegacySeedCleanup: Sendable {
 }
 
 enum CohortIdentifier {
-
-    /// Fallback string for platforms with an IDFV-style source: a fixed,
-    /// non-unique-per-user string derived from the platform and the app version.
-    static func fallback(platform: String, appVersion: String?) -> String {
-        "\(platform)-fallback-\(appVersion ?? "unknown")"
-    }
-
-    /// Static identifier for Linux/other: derived from the platform and the app
-    /// version, and documented as NOT unique per user.
-    static func linux(platform: String, appVersion: String?) -> String {
-        "\(platform)-static-\(appVersion ?? "unknown")"
-    }
 
     /// Builds the platform-appropriate identifier source. Called lazily on the
     /// first event that needs delivery in Cohort mode; the result is cached for
@@ -69,11 +57,7 @@ enum CohortIdentifier {
         #elseif os(macOS)
         return MacOSCohortIdentifierSource(defaults: UserDefaults(suiteName: suiteName(appID: appID))!)
         #else
-        #if os(Linux)
-        return StaticCohortIdentifierSource(platform: "linux")
-        #else
-        return StaticCohortIdentifierSource(platform: "other")
-        #endif
+        return UnavailableCohortIdentifierSource()
         #endif
     }
 
@@ -99,15 +83,13 @@ enum CohortIdentifier {
     #endif
 }
 
-/// The real Apple-platform source: `identifierForVendor`, with the fixed
-/// platform+version fallback when it is not available yet (before the first
-/// unlock).
+/// IDFV may be unavailable before first unlock. Retry on later activity.
 struct IDFVCohortIdentifierSource: CohortIdentifierSource {
     let platform: String
     let readIDFV: @Sendable () -> String?
 
-    func identifier(appID: String, appVersion: String?) -> String {
-        readIDFV() ?? CohortIdentifier.fallback(platform: platform, appVersion: appVersion)
+    func identifier(appID: String, appVersion: String?) -> String? {
+        readIDFV()
     }
 }
 
@@ -118,7 +100,7 @@ struct MacOSCohortIdentifierSource: CohortIdentifierSource, @unchecked Sendable 
     static let key = "identifier"
     let defaults: UserDefaults
 
-    func identifier(appID: String, appVersion: String?) -> String {
+    func identifier(appID: String, appVersion: String?) -> String? {
         if let existing = defaults.string(forKey: Self.key), !existing.isEmpty { return existing }
         let uuid = UUID().uuidString
         defaults.set(uuid, forKey: Self.key)
@@ -126,12 +108,7 @@ struct MacOSCohortIdentifierSource: CohortIdentifierSource, @unchecked Sendable 
     }
 }
 
-/// Linux/other: a static string derived from the platform and the app version,
-/// documented as NOT unique per user.
-struct StaticCohortIdentifierSource: CohortIdentifierSource {
-    let platform: String
-
-    func identifier(appID: String, appVersion: String?) -> String {
-        CohortIdentifier.linux(platform: platform, appVersion: appVersion)
-    }
+/// No supported platform source. A host may supply an approved source.
+struct UnavailableCohortIdentifierSource: CohortIdentifierSource {
+    func identifier(appID: String, appVersion: String?) -> String? { nil }
 }

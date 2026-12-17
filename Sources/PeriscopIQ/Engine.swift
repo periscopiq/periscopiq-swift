@@ -549,7 +549,8 @@ private actor Pipeline {
             guard config != nil, !isForeground else { return }
             isForeground = true
             endSession(at: wall, monotonic: mono)
-            guard !optedOut, !stopped else { return }
+            guard !optedOut, !stopped, collectionEnabled else { return }
+            if configuredForCohort && !captureOnly && resolveCohortHash() == nil { return }
             startSession(at: wall, monotonic: mono)
             if config?.options.automaticEvents.foreground == true {
                 emitAppEvent("app.foreground", params: nil, ts: wall)
@@ -579,6 +580,10 @@ private actor Pipeline {
             flushReadyBatches()
         case .optOut(let continuation):
             optedOut = true
+            explicitUserIdentifier = nil
+            cachedIdentifier = nil
+            cachedCohortHash = nil
+            cohortIdentifierSource = nil
             discard()
             await config?.options.optOutStore?.save(true)
             continuation.resume()
@@ -615,6 +620,10 @@ private actor Pipeline {
         // Apply the host-supplied durable opt-out preference before any event or send.
         if config.options.optOutPreference {
             optedOut = true
+            explicitUserIdentifier = nil
+            cachedIdentifier = nil
+            cachedCohortHash = nil
+            cohortIdentifierSource = nil
             discard()
         }
         self.config = config
@@ -644,7 +653,7 @@ private actor Pipeline {
                     await self?.flushReadyBatches()
                 }
             }
-            if configuredForCohort, let cleanup = legacyCleanup() {
+            if configuredForCohort, !optedOut, collectionEnabled, let cleanup = legacyCleanup() {
                 cleanup.deleteLegacySeed(appID: config.appID)
             }
         }
@@ -660,6 +669,7 @@ private actor Pipeline {
             return false
         }
         guard !optedOut, !stopped, collectionEnabled else { return false }
+        if configuredForCohort, !captureOnly, event.type != "error", resolveCohortHash() == nil { return false }
         if explicitTimestamp, !configuredForCohort, event.ts % 60 != 0 {
             log("Event dropped (E_TS_PRECISION).")
             return false
@@ -698,10 +708,14 @@ private actor Pipeline {
             explicitUserIdentifier = nil
             return
         }
-        if let identifier, identifier.isEmpty {
+        guard !optedOut, !stopped, collectionEnabled else { return }
+        if let identifier, identifier.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             log("setUserIdentifier ignored (identifier must not be empty).")
             return
         }
+        guard identifier != explicitUserIdentifier else { return }
+        // Never send an outstanding batch or summary under a replacement identity.
+        discard()
         explicitUserIdentifier = identifier
         cachedIdentifier = nil
         cachedCohortHash = nil
@@ -713,7 +727,8 @@ private actor Pipeline {
         if let explicit = explicitUserIdentifier { return explicit }
         if let cached = cachedIdentifier { return cached }
         let appID = config?.appID ?? ""
-        let identifier = identifierSource().identifier(appID: appID, appVersion: context?.appVersion)
+        guard let identifier = identifierSource().identifier(appID: appID, appVersion: context?.appVersion),
+              !identifier.isEmpty else { return nil }
         cachedIdentifier = identifier
         return identifier
     }
@@ -736,7 +751,7 @@ private actor Pipeline {
         // Cohort and Zero-ID modes when the host supplies a VersionStore and
         // enables either version event. Zero-ID without a host store never
         // emits these events and never touches any storage seam.
-        guard let config, let version = context?.appVersion, !checkedLaunchVersion, !optedOut, !stopped,
+        guard let config, let version = context?.appVersion, !checkedLaunchVersion, !optedOut, !stopped, collectionEnabled,
               config.options.automaticEvents.firstLaunchOfVersion || config.options.automaticEvents.update,
               let store = config.options.versionStore
         else { return }

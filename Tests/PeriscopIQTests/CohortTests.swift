@@ -70,9 +70,9 @@ struct CohortTests {
 
     // MARK: - Platform identifier sources
 
-    @Test func idfvSourceFallsBackToTheFixedStringWhenIDFVIsUnavailable() {
+    @Test func idfvSourceWithholdsWhenIDFVIsUnavailable() {
         let source = IDFVCohortIdentifierSource(platform: "ios", readIDFV: { nil })
-        #expect(source.identifier(appID: TestEngine.appID, appVersion: "1.2.3") == "ios-fallback-1.2.3")
+        #expect(source.identifier(appID: TestEngine.appID, appVersion: "1.2.3") == nil)
     }
 
     @Test func idfvSourceUsesIDFVWhenAvailable() {
@@ -80,18 +80,36 @@ struct CohortTests {
         #expect(source.identifier(appID: TestEngine.appID, appVersion: "1.2.3") == "idfv-abc")
     }
 
-    @Test func idfvSourceFallbackIsStableWhenTheVersionIsMissing() {
+    @Test func idfvUnavailableWithoutVersion() {
         let source = IDFVCohortIdentifierSource(platform: "watch", readIDFV: { nil })
-        #expect(source.identifier(appID: TestEngine.appID, appVersion: nil) == "watch-fallback-unknown")
+        #expect(source.identifier(appID: TestEngine.appID, appVersion: nil) == nil)
     }
 
-    @Test func linuxSourceIsStaticAndVersionDerived() {
-        let source = StaticCohortIdentifierSource(platform: "linux")
-        let first = source.identifier(appID: TestEngine.appID, appVersion: "1.2.3")
-        #expect(first == "linux-static-1.2.3")
-        // A static source is deterministic — repeated reads return the same value.
-        #expect(source.identifier(appID: TestEngine.appID, appVersion: "1.2.3") == first)
-        #expect(source.identifier(appID: TestEngine.appID, appVersion: nil) == "linux-static-unknown")
+    @Test func missingSourceNeverJoinsInstallationsOrReplaysEarlyEvents() async throws {
+        for name in ["checkout", "purchase"] {
+            var options = Options()
+            options.privacyMode = .cohort
+            let test = TestEngine(options: options, identifierSource: UnavailableCohortIdentifierSource(),
+                                  automaticEvents: AutomaticEvents())
+            test.track(name)
+            await test.engine.flush()
+            #expect(await test.transport.requests.isEmpty)
+            test.engine.setUserIdentifier("first-source")
+            test.track("discarded")
+            test.engine.setUserIdentifier("approved-source")
+            test.track("accepted")
+            await test.engine.flush()
+            let requests = await test.transport.requests
+            let records = try events(in: requests)
+            try #require(records.count == 1)
+            #expect(records.first?["name"] == .string("accepted"))
+            #expect(records.first?["sessionSeq"] == .integer(1))
+            #expect(!requests[0].utf8String.contains("approved-source"))
+            test.engine.setUserIdentifier(nil)
+            test.track("after_logout")
+            await test.engine.flush()
+            #expect(await test.transport.requests.count == 1)
+        }
     }
 
     @Test func macOSSourcePersistsAndReusesTheGeneratedUUID() throws {
@@ -101,7 +119,7 @@ struct CohortTests {
         let first = source.identifier(appID: TestEngine.appID, appVersion: "1.2.3")
         let second = source.identifier(appID: TestEngine.appID, appVersion: "1.2.3")
         #expect(second == first)
-        #expect(UUID(uuidString: first) != nil)
+        #expect(UUID(uuidString: first ?? "") != nil)
         // Persisted exactly once through the app-scoped suite.
         #expect(suite.string(forKey: MacOSCohortIdentifierSource.key) == first)
     }

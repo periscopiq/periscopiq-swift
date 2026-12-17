@@ -129,7 +129,17 @@ writes nothing to disk, UserDefaults, or Keychain.
 
 **Zero-ID** is the default. The SDK writes nothing to disk, UserDefaults, or Keychain. It rounds generated timestamps down to whole minutes and drops explicit timestamps between minutes. The only context fields are platform, OS major version, device class, app version, and locale. Delivery requires valid context. The Linux core builds and tests with injected context, lifecycle signals, and transport.
 
-**Cohort** requires server approval. In Cohort mode the SDK resolves the platform identifier lazily at first delivery — IDFV on iOS/tvOS/visionOS (`UIDevice.current.identifierForVendor`) and watchOS (`WKInterfaceDevice.current().identifierForVendor`) with a fixed `<platform>-fallback-<appVersion>` string when IDFV is not yet available, a generated UUID in an app-ID-scoped UserDefaults suite on macOS, and a static `<platform>-static-<appVersion>` string on Linux — and derives the cohort hash on the device as `cohortHash = hex(SHA-256(utf8(identifier + clientSalt)))` (64 lowercase hex). The raw identifier never leaves the device; only the hash is sent. The configured `clientSalt` (optional, ≤ 64 chars, empty by default) is mixed in — pass one through `options.clientSalt` and you can rotate the hash with a new salt without touching the platform identifier.
+**Cohort** requires server approval and a permitted identity source. The SDK
+uses IDFV on iOS, tvOS, visionOS and watchOS where available, and the existing
+app-scoped UUID on macOS. Without a source, including before first unlock or on
+Linux without a host override, identity-dependent events and summaries are
+discarded. Subsequent activity retries resolution. Events are never replayed.
+A fixed diagnostic reports that the source is unavailable.
+
+The device derives `cohortHash = hex(SHA-256(utf8(identifier + clientSalt)))`.
+Only the hash is sent. Replacement or withdrawal drops pending work. Historical
+versions could share a platform and version hash across installations. Treat
+affected unique counts, retention and journey results as unreliable.
 
 An optional cross-device identity is available with `PeriscopIQ.setUserIdentifier(_:)` — `nil` reverts to the platform default. Zero-ID never reads or creates the identifier source at all.
 

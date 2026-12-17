@@ -266,7 +266,8 @@ struct TestEngine {
         dependencies.jitter = { $0 / 2 }
         dependencies.diagnostic = { diagnostics.append($0) }
         dependencies.environmentProbe = probe ?? TestProbe(isTestHarness: testHarness)
-        dependencies.cohortIdentifierSource = identifierSource
+        // Lifecycle tests require an available source even on platforms without IDFV.
+        dependencies.cohortIdentifierSource = identifierSource ?? StubCohortIdentifierSource(raw: "fixture-source")
         dependencies.seams = seams
         self.identifierSource = identifierSource
         engine = Engine(dependencies: dependencies)
@@ -315,7 +316,7 @@ final class StubCohortIdentifierSource: CohortIdentifierSource, @unchecked Senda
 
     var calls: Int { lock.withLock { count } }
 
-    func identifier(appID: String, appVersion: String?) -> String {
+    func identifier(appID: String, appVersion: String?) -> String? {
         lock.withLock { count += 1 }
         return raw
     }

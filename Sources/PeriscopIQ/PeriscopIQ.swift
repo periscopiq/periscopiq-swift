@@ -19,7 +19,7 @@ import WatchKit
 /// owns the durable opt-out preference and any durable Cohort state. In
 /// Cohort mode the SDK resolves the platform identifier source (IDFV on
 /// iOS/tvOS/visionOS/watchOS, a generated UUID in an app-scoped UserDefaults
-/// suite on macOS, a static string on Linux) and derives a cohort hash from
+/// suite on macOS) and derives a cohort hash from
 /// it. The raw identifier never leaves the device. The SDK uses the five
 /// coarse context fields defined by the ingest protocol.
 public enum PeriscopIQ {
@@ -174,7 +174,8 @@ public enum PeriscopIQ {
     /// The raw identifier is never transmitted — only the hash of it (with the
     /// app-supplied `clientSalt`) is sent. Pass `nil` to revert to the platform
     /// default (IDFV on Apple platforms, a generated UUID in an app-scoped
-    /// UserDefaults suite on macOS, a static string on Linux). In Zero-ID mode
+    /// UserDefaults suite on macOS). When no source is available, Cohort
+    /// measurement waits for an approved source. In Zero-ID mode
     /// the call is ignored and the identifier source is never read or created.
     /// The identifier is resolved once per process (lazily, at first delivery)
     /// and cached.

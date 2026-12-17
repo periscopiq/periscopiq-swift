@@ -29,10 +29,10 @@ ATT (`NSUserTrackingUsageDescription`, the tracking prompt) is not needed: nothi
 
 Cohort requires server approval for the app. In Cohort mode the SDK resolves the platform identifier lazily at first delivery (never Zero-ID, never in capture-only runs) and derives the cohort hash on the device:
 
-- **iOS, tvOS, visionOS:** `UIDevice.current.identifierForVendor` (IDFV). If IDFV is not yet available (before the first unlock), the SDK falls back to a fixed string derived from the platform and the app version — `<platform>-fallback-<appVersion>` — documented as not unique per user until IDFV resolves.
-- **watchOS:** `WKInterfaceDevice.current().identifierForVendor`, with the same `<platform>-fallback-<appVersion>` fallback.
+- **iOS, tvOS, visionOS:** `UIDevice.current.identifierForVendor` (IDFV). When IDFV is unavailable, the SDK discards identity-dependent events until a source is available.
+- **watchOS:** `WKInterfaceDevice.current().identifierForVendor`, with the same withholding behavior.
 - **macOS:** a random UUID, generated once and persisted in a UserDefaults suite scoped to the app ID (`app.periscopiq.swift.<appID>`).
-- **Linux / other:** a static string derived from the platform and the app version — `<platform>-static-<appVersion>` — documented as not unique per user.
+- **Linux / other:** no platform source. Supply an approved source to enable Cohort measurement.
 
 An optional `setUserIdentifier(_:)` lets the app supply a cross-device identity; `nil` reverts to the platform default. The raw identifier — and the optional app-supplied `clientSalt` — never leave the device. Only the hash leaves, derived as `cohortHash = hex(SHA-256(utf8(identifier + clientSalt)))` (64 lowercase hex); the server stores HMAC-SHA-256 keyed with the app's per-app secret over `cohortHash + appId` (privacy-spec §3.3).
 

@@ -37,12 +37,11 @@ struct ApplePlatformTests {
     #endif
 
     #if canImport(UIKit)
-    /// The real iOS/tvOS/visionOS platform source returns a non-empty identifier
-    /// (IDFV or the fixed fallback).
+    /// Before first unlock IDFV may be unavailable.
     @Test func idfvPlatformSourceIsRealOnThisPlatform() {
         let source = CohortIdentifier.platformSource(appID: TestEngine.appID)
         let identifier = source.identifier(appID: TestEngine.appID, appVersion: "1.2.3")
-        #expect(!identifier.isEmpty)
+        #expect(identifier?.isEmpty != true)
     }
     #endif
 

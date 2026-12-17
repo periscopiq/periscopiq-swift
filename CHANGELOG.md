@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.2
+
+- Fixed incorrect Cohort counts when an identity source is unavailable. The SDK
+  now discards those events and summaries instead of combining unrelated
+  installations under one hash. Changing or withdrawing the source also clears
+  pending work. Zero-ID behavior and public signatures are unchanged.
+- For existing Cohort integrations, expect lower volume before first unlock
+  and on platforms without a source. Linux hosts need an approved override for
+  Cohort collection. Use Zero-ID where a source is unavailable. Historical
+  unique counts, retention and journeys may be unreliable and are unchanged.
+- Added an offline iOS and tvOS onboarding sample with mock transport tests.
+
 ## 0.1.1
 
 - **Host-owned `VersionStore` in Zero-ID mode:** `app.firstLaunchOfVersion` and `app.update` now work in Zero-ID mode when the host app explicitly opts in via `options.automaticEvents` and supplies a read-only `VersionStore`. Zero-ID without a host `VersionStore` still never emits either event, never touches any persistence seam, and never sends `cohortHash` or `sessionSeq`.

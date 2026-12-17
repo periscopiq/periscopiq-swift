@@ -13,7 +13,7 @@ struct SDKInfo: Codable, Sendable, Equatable {
     let name: String
     let version: String
 
-    static let swift = Self(name: "@periscopiq/swift", version: "0.1.1")
+    static let swift = Self(name: "@periscopiq/swift", version: "0.1.2")
 }
 
 struct WireEvent: Encodable, Sendable {
